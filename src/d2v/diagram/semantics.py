@@ -472,7 +472,7 @@ def zones(g: SiteGraph) -> list[str]:
 def restrict(g: SiteGraph, zone: str) -> SiteGraph:
     """1 つのゾーンの図。ゾーンの外の相手は、相手のゾーンと段ごとに 1 つの印 (→ ゾーン名) にまとめる。"""
     inside = {nid for nid, n in g.nodes.items() if n.kind != "external" and (n.zone or NO_ZONE) == zone}
-    return _restrict(g, inside, lambda o: (o.zone or NO_ZONE, o.zone or NO_ZONE))
+    return _restrict(g, inside, lambda o: (o.zone or NO_ZONE, o.zone or NO_ZONE), "zone-stub")
 
 
 NO_FLOOR = "フロア不明"
@@ -493,13 +493,15 @@ def floor_of(g: SiteGraph, nid: str) -> tuple[str, str, int | None]:
 def restrict_floor(g: SiteGraph, building: str, floor: str) -> SiteGraph:
     """1 つのフロアの 2D の図 (2.5D の面をクリックした先)。ほかのフロアの相手は、フロアと段ごとの印 (→ 2F) に。"""
     inside = {nid for nid, n in g.nodes.items() if n.kind != "external" and floor_of(g, nid)[:2] == (building, floor)}
-    return _restrict(g, inside, lambda o: (f"{floor_of(g, o.id)[0]}/{floor_of(g, o.id)[1]}",
-                                           " ".join(x for x in (floor_of(g, o.id)[0] if floor_of(g, o.id)[0] != building else "",
-                                                                floor_of(g, o.id)[1]) if x)))
+    def group(o: Node) -> tuple[str, str]:
+        b, f, _lv = floor_of(g, o.id)
+        return f"{b}|{f}", " ".join(x for x in (b if b != building else "", f) if x)
+    return _restrict(g, inside, group, "floor-stub")
 
 
-def _restrict(g: SiteGraph, inside: set[str], group) -> SiteGraph:
-    """inside の機器の図。外の相手は group(相手) = (まとめの鍵, 名前) と段ごとに 1 つの印 (→ 名前) にまとめる。"""
+def _restrict(g: SiteGraph, inside: set[str], group, stub: str) -> SiteGraph:
+    """inside の機器の図。外の相手は group(相手) = (まとめの鍵, 名前) と段ごとに 1 つの印 (→ 名前) にまとめる。
+    印の種類 stub: zone-stub (鍵はゾーン) か floor-stub (鍵は "建物|フロア")。"""
     nodes: dict[str, Node] = {nid: g.nodes[nid] for nid in inside}
     links: list[Link] = []
     stub_links: dict[tuple[str, str], Link] = {}
@@ -519,8 +521,9 @@ def _restrict(g: SiteGraph, inside: set[str], group) -> SiteGraph:
         oz, oname = group(o)
         sid = f"zone:{oz}@{o.tier or o.band}"
         if sid not in nodes:
-            nodes[sid] = Node(id=sid, name=f"→ {oname}", kind="external", type="zone-stub", tier=o.tier,
-                              band=o.band, zone=oz if o.zone == oz or (o.zone or NO_ZONE) == oz else "")
+            fb, _, ff = oz.partition("|") if stub == "floor-stub" else ("", "", "")
+            nodes[sid] = Node(id=sid, name=f"→ {oname}", kind="external", type=stub, tier=o.tier, band=o.band,
+                              zone=oz if stub == "zone-stub" else "", building=fb, floor=ff)
         key = (me, sid)
         if key in stub_links:            # 同じ機器から同じ印へは 1 本 (本数は members に)
             stub_links[key].members += 1

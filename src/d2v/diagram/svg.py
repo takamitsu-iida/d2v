@@ -244,6 +244,8 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
                  f'data-agg="{_e(nid)}"' if n.kind == "aggregate" else f'data-external="{_e(nid)}"')
         if n.type in ("zone", "zone-stub"):      # 概要・ゾーンの図から、そのゾーンの図へ
             attrs += f' data-zone="{_e(n.zone)}"'
+        if n.type == "floor-stub":                # フロアの図から、ほかのフロアの図へ
+            attrs += f' data-floor="{_e(n.building)}|{_e(n.floor)}"'
         tip = [f"{nid}" + (f" ({n.name})" if n.name and n.name != nid else "")]
         if n.type:
             tip.append(f"種類: {n.type}" + (f" / role: {n.role}" if n.role else ""))
@@ -343,7 +345,7 @@ def _mid(pts: list[tuple[float, float]]) -> tuple[float, float]:
 _SHAPE_NAMES = {"router": "ルータ", "switch": "スイッチ", "firewall": "ファイアウォール", "load-balancer": "ロードバランサ",
                 "server": "サーバー", "host": "端末", "unknown": "種類なし", "carrier-network": "キャリアの網",
                 "internet": "インターネット", "site": "拠点", "l3": "L3 スイッチ (印)",
-                "zone": "ゾーン (×機器の数)", "zone-stub": "外のゾーンへ"}
+                "zone": "ゾーン (×機器の数)", "zone-stub": "外のゾーンへ", "floor-stub": "ほかのフロアへ"}
 _LINK_NAMES = {"physical": "物理", "lag": "LAG", "wan-primary": "回線 (主)", "wan-backup": "回線 (予備)",
                "tunnel": "トンネル", "management": "管理", "riser": "フロアをまたぐ線", "inter-building": "建物の間の線"}
 _STATUS_NAMES = {"fail": "FAIL", "warn": "WARN", "guessed": "推測", "added": "追加", "removed": "削除",

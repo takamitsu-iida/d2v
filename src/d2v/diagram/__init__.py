@@ -76,9 +76,11 @@ def render(model: dict, *, notation: dict, site: str | None = None, overlay: dic
     view="floors" はフロアの 2.5D (floors.py。位置は保存しない)、view="floor" は building・floor の 1 フロアの 2D。"""
     g = build(model, notation, site=site, aggregate=aggregate and view != "device")
     if view == "floors":
-        svg, warn = render_floors(g, notation, overlay=overlay, title=title if title is not None else (site or ""))
+        li = annotate(model, g, layer) if layer else None
+        svg, warn = render_floors(g, notation, overlay=overlay, title=title if title is not None else (site or ""), layer=li)
         return Diagram(svg=svg, positions={}, metrics={"nodes": len(g.nodes), "links": len(g.links)},
-                       warnings=list(g.warnings) + warn, notation_version=str(notation.get("version", "")), graph=g)
+                       warnings=list(g.warnings) + warn, notation_version=str(notation.get("version", "")), graph=g,
+                       layer=li)
     if view == "floor":
         g = restrict_floor(g, building or "", floor or "")
     elif view == "device":

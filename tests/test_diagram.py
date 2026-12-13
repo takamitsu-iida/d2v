@@ -240,3 +240,27 @@ def test_floors_2_5d():
     d2 = render(m2, notation=NOTATION, site="HQ", view="floors")
     assert 'data-kind="inter-building"' in d2.svg and f'data-floor="main|{NO_FLOOR}"' in d2.svg
     assert any("hq-acc-3f" in w for w in d2.warnings)
+
+
+def test_floors_layers_and_stubs():
+    import copy
+    m = copy.deepcopy(_m("sample_campus_cisco.yaml"))
+    fl = {"wan-rtr01": ("3F", 3), "core-sw01": ("3F", 3), "floor1-sw01": ("1F", 1), "floor2-sw01": ("2F", 2),
+          "dhcp-srv01": ("3F", 3)}
+    for d in m["network-model"]["physical-layer"]["device"]:
+        f, lv = fl[d["device-id"]]
+        d["location"] = {**(d.get("location") or {}), "site-id": "HQ", "building": "A", "floor": f, "floor-level": lv}
+    from d2v.diagram import has_layer
+    assert has_layer(m, notation=NOTATION, layer="l2", site="HQ", view="floors")
+    d = render(m, notation=NOTATION, site="HQ", view="floors", layer="l2")
+    assert d.layer is not None and NOTATION["palettes"]["layer"]["l2"] in d.svg and "L2 (VLAN) に入る" in d.svg
+    assert 'data-on="A|1F"' in d.svg
+    # 1F → 3F の線は 2F の機器の上を通らない (縦の部分を脇へずらす)
+    import re
+    lag = re.search(r'data-link="core-sw01__floor1-sw01__1"[^>]*>.*?<path d="([^"]+)"', d.svg).group(1)
+    xs = {float(p.split(",")[0]) for p in lag[1:].split(" L")}
+    assert len(xs) == 2                                    # 機器の x と、脇の通り道の x
+    # フロアの 2D の「→ 3F」の印は floor-stub (data-floor でそのフロアへ)
+    one = render(m, notation=NOTATION, site="HQ", view="floor", building="A", floor="1F")
+    stub = next(n for n in one.graph.nodes.values() if n.type == "floor-stub")
+    assert stub.name == "→ 3F" and 'data-floor="A|3F"' in one.svg and "ほかのフロアへ" in one.svg

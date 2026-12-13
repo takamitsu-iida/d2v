@@ -131,6 +131,7 @@ shapes:
   aggregate:       {stacked: true,      note: まとめた機器はもとの形を重ねて ×N}
   zone:            {shape: rect,        stacked: true,       note: ゾーンの概要の図の 1 つのゾーン。名前に ×機器の数 (v0.2)}
   zone-stub:       {shape: rect-small,  dashed: true,        note: ゾーンの図で、外のゾーンへの印。名前は → ゾーン名 (v0.2)}
+  floor-stub:      {shape: rect-small,  dashed: true,        note: フロアの 2D の図で、ほかのフロアへの印。名前は → フロア (v0.2)}
 
 # L3 スイッチ (switch で L3 のインタフェースがある) は形を変えず、印 l3 を足す
 shape-marks:
