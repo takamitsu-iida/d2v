@@ -20,13 +20,14 @@ from typing import Any
 import yaml
 
 from d2v.diagram.layers import LAYERS, LayerInfo, annotate, vrf_names
+from d2v.diagram.floors import floor_buildings, render_floors
 from d2v.diagram.layout import Placement, layout
 from d2v.diagram.metrics import measure, stability
-from d2v.diagram.semantics import NO_SITE, NO_ZONE, SiteGraph, device_sites, build, neighborhood, restrict, site_ids, zone_overview, zones
+from d2v.diagram.semantics import NO_FLOOR, NO_SITE, NO_ZONE, SiteGraph, device_sites, floor_of, restrict_floor, build, neighborhood, restrict, site_ids, zone_overview, zones
 from d2v.diagram.svg import render_svg
 
 __all__ = ["Diagram", "load_notation", "render", "views", "site_ids", "stability", "build", "layout", "measure",
-           "NO_ZONE", "NO_SITE", "LAYERS", "has_layer", "device_sites", "vrf_names", "layers_of"]
+           "NO_ZONE", "NO_SITE", "LAYERS", "has_layer", "device_sites", "vrf_names", "layers_of", "floor_views", "NO_FLOOR"]
 
 REQUIRED = ("version", "tiers", "shapes", "palettes", "links", "line-width")
 
@@ -67,12 +68,20 @@ def views(model: dict, *, notation: dict, site: str | None = None, aggregate: bo
 
 def render(model: dict, *, notation: dict, site: str | None = None, overlay: dict | None = None,
            positions: dict | None = None, aggregate: bool = True, title: str | None = None,
-           view: str = "site", zone: str | None = None, device: str | None = None, layer: str | None = None) -> Diagram:
+           view: str = "site", zone: str | None = None, device: str | None = None, layer: str | None = None,
+           building: str | None = None, floor: str | None = None) -> Diagram:
     """拠点の図を描く。site を省くとモデルの機器すべて。view="zones" はゾーンの概要、view="zone" は 1 つのゾーン、
     view="device" は機器 device と直につながる相手 (段 3。端末はまとめない)。
-    layer (l2・l3・routing) を付けると、同じ配置の上にそのレイヤーを重ねる (layers.py)。"""
+    layer (l2・l3・routing) を付けると、同じ配置の上にそのレイヤーを重ねる (layers.py)。
+    view="floors" はフロアの 2.5D (floors.py。位置は保存しない)、view="floor" は building・floor の 1 フロアの 2D。"""
     g = build(model, notation, site=site, aggregate=aggregate and view != "device")
-    if view == "device":
+    if view == "floors":
+        svg, warn = render_floors(g, notation, overlay=overlay, title=title if title is not None else (site or ""))
+        return Diagram(svg=svg, positions={}, metrics={"nodes": len(g.nodes), "links": len(g.links)},
+                       warnings=list(g.warnings) + warn, notation_version=str(notation.get("version", "")), graph=g)
+    if view == "floor":
+        g = restrict_floor(g, building or "", floor or "")
+    elif view == "device":
         g = neighborhood(g, device or "")
     elif view == "zones":
         g = zone_overview(g)
@@ -99,3 +108,23 @@ def has_layer(model: dict, *, notation: dict, layer: str, site: str | None = Non
 def layers_of(model: dict) -> list[str]:
     """描けるレイヤーの名前: l2・l3・routing と、モデルの VRF ごとの vrf:<名前>。"""
     return list(LAYERS) + [f"vrf:{n}" for n in vrf_names(model)]
+
+
+def floor_views(model: dict, *, notation: dict, site: str | None = None) -> list[dict]:
+    """フロアの図の一覧: 2.5D を選べる建物があれば {"view": "floors"} と、その建物のフロアごとの {"view": "floor"}。
+    無ければ空 (既定は 2D。2.5D は選べるときだけ)。"""
+    g = build(model, notation, site=site)
+    blds = floor_buildings(g)
+    if not blds:
+        return []
+    base = site or "all"
+    out = [{"view": "floors", "key": f"{base}.floors", "building": None, "floor": None}]
+    seen = set()
+    for nid, n in sorted(g.nodes.items(), key=lambda kv: (kv[1].floor_level if kv[1].floor_level is not None else 10 ** 6)):
+        if n.kind == "external":
+            continue
+        b, f, _lv = floor_of(g, nid)
+        if b in blds and (b, f) not in seen:
+            seen.add((b, f))
+            out.append({"view": "floor", "key": f"{base}.floor.{b}.{f}", "building": b, "floor": f})
+    return out

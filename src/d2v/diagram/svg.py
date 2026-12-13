@@ -345,7 +345,7 @@ _SHAPE_NAMES = {"router": "ルータ", "switch": "スイッチ", "firewall": "�
                 "internet": "インターネット", "site": "拠点", "l3": "L3 スイッチ (印)",
                 "zone": "ゾーン (×機器の数)", "zone-stub": "外のゾーンへ"}
 _LINK_NAMES = {"physical": "物理", "lag": "LAG", "wan-primary": "回線 (主)", "wan-backup": "回線 (予備)",
-               "tunnel": "トンネル", "management": "管理"}
+               "tunnel": "トンネル", "management": "管理", "riser": "フロアをまたぐ線", "inter-building": "建物の間の線"}
 _STATUS_NAMES = {"fail": "FAIL", "warn": "WARN", "guessed": "推測", "added": "追加", "removed": "削除",
                  "drift": "ずれ", "unsupported": "部品なし", "changed": "変更"}
 

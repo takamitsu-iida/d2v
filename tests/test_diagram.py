@@ -216,3 +216,27 @@ def test_vrf_layer():
     assert d.layer.nodes["PE1"] == "RD 65000:101 · RT 65000:100" and d.layer.nodes["CE1"] == "GW 192.168.1.1"
     assert "P1" not in d.layer.nodes                          # アンダーレイの P は VRF に入らない
     assert NOTATION["palettes"]["layer"]["overlay"] in d.svg and "VRF CUST-A に入る" in d.svg
+
+
+def test_floors_2_5d():
+    import copy
+    from d2v.diagram import NO_FLOOR, floor_views
+    m = _m("sample_enterprise_sites.yaml")
+    fv = floor_views(m, notation=NOTATION, site="HQ")
+    assert fv[0]["view"] == "floors" and [v["floor"] for v in fv[1:]] == ["B1", "1F", "2F", "3F", "4F"]
+    assert floor_views(m, notation=NOTATION, site="OSAKA") == []          # フロアが無い・1 フロアだけは 2D のみ
+    d = render(m, notation=NOTATION, site="HQ", view="floors")
+    assert d.svg.count('class="plane"') == 5 and 'data-floor="main|B1"' in d.svg
+    assert 'data-kind="riser"' in d.svg and d.positions == {}
+    one = render(m, notation=NOTATION, site="HQ", view="floor", building="main", floor="2F")
+    assert "hq-acc-2f" in one.graph.nodes and "hq-acc-3f" not in one.graph.nodes
+    assert any(n.name == "→ 1F" for n in one.graph.nodes.values())       # ほかのフロアの相手は印に
+    m2 = copy.deepcopy(m)
+    for dv in m2["network-model"]["physical-layer"]["device"]:
+        if dv["device-id"] == "hq-acc-4f":
+            dv["location"].update({"building": "annex", "floor": "1F", "floor-level": 1})
+        if dv["device-id"] == "hq-acc-3f":
+            del dv["location"]["floor"], dv["location"]["floor-level"]
+    d2 = render(m2, notation=NOTATION, site="HQ", view="floors")
+    assert 'data-kind="inter-building"' in d2.svg and f'data-floor="main|{NO_FLOOR}"' in d2.svg
+    assert any("hq-acc-3f" in w for w in d2.warnings)
