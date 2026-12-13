@@ -129,7 +129,8 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
     links_n = notation["links"]
     marks = notation.get("status-marks") or {}
     lspec = notation.get("layers") or {}
-    lcol = (pal.get("layer") or {}).get(layer.layer, "#0072B2") if layer is not None else ""
+    lkey = ("overlay" if layer.layer.startswith("vrf:") else layer.layer) if layer is not None else ""
+    lcol = (pal.get("layer") or {}).get(lkey, "#0072B2") if layer is not None else ""
     off = str(lspec.get("off-color") or "#c8c8c8")
     zcol = {} if layer is not None else _zone_colors(g, pal)
     name_max = int((notation.get("text") or {}).get("name-max", 24))
@@ -188,7 +189,7 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
         cnt = f" ×{lk.members}" if lk.members > 1 and kind != "lag" else ""
         seg.append(f'<text class="lid" x="{mx + 8:.1f}" y="{my + 12:.1f}">{_e(lid)}{_e(unk)}{_e(cnt)}</text>')
         if layer is not None and layer.links.get(i):
-            seg.append(f'<text class="ly" x="{mx + 8:.1f}" y="{my + 25:.1f}" fill="{lcol}">{_e(_trim(layer.links[i], 34))}</text>')
+            seg.append(f'<text class="ly" x="{mx + 8:.1f}" y="{my + 25:.1f}" fill="{lcol}">{_e(_trim(layer.links[i], 26))}</text>')
         # 両端のインタフェース名
         for (x0, y0), (x1, y1), name in ((pts[0], pts[1], lk.a_if), (pts[-1], pts[-2], lk.b_if)):
             if name:
@@ -383,11 +384,13 @@ def _legend(notation: _D, used: dict[str, set], zcol: dict[str, str], width: flo
                       f"ゾーン {z}"))
     if layer:
         name, col, off = layer
-        lname = ((notation.get("layers") or {}).get(name) or {}).get("name", name)
+        base, _, sub = name.partition(":")
+        lname = ((notation.get("layers") or {}).get(base) or {}).get("name", base) + (f" {sub}" if sub else "")
         cells.append((f'<path d="M-16,0 H16" stroke="{col}" stroke-width="2.5"/>', f"{lname} に入る"))
         cells.append((f'<path d="M-16,0 H16" stroke="{off}" stroke-width="2.5"/>', "入らない"))
         if "__session" in used["status"]:
-            cells.append((f'<path d="M-16,0 H16" stroke="{col}" stroke-width="1.6" stroke-dasharray="5 4"/>', "セッション (BGP)"))
+            cells.append((f'<path d="M-16,0 H16" stroke="{col}" stroke-width="1.6" stroke-dasharray="5 4"/>',
+                          "VPN (RT の合う PE)" if base == "vrf" else "セッション (BGP)"))
     for s in [s for s in STATUS_ORDER if s in used["status"]]:
         cells.append((f'<circle r="7.5" fill="#fff" stroke="#000"/><text class="bt" y="4">{_e(marks.get(s, {}).get("badge", "?"))}</text>',
                       _STATUS_NAMES.get(s, s)))

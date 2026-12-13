@@ -22,7 +22,7 @@ approved_versions:
 #   - 凡例は左下 (図の幅に合わせて折り返す)
 #   - 長い段は同じ段の中で折り返す (layout.max-per-row)
 #   - 状態に changed (変更で設定が変わる機器) を足す
-#   - レイヤーの重ね (layers)
+#   - レイヤーの重ね (layers。VRF ごとの図を含む)
 
 # ---------------------------------------------------------------------------
 # 原則: 一つの表現の手段には一つの意味だけを割り当てる
@@ -287,6 +287,7 @@ layers:
   l2:      {name: L2 (VLAN),        link: "アクセス A <VLAN> / トランク T <VLAN の範囲> n<ネイティブ>", node: VLAN の設定のある機器}
   l3:      {name: L3 (サブネット),   link: 両端のアドレスのサブネット, node: "SVI の VLAN・Loopback・HSRP / VRRP の仮想 IP"}
   routing: {name: ルーティング,      link: "OSPF のエリア・IS-IS", node: "プロセス (OSPF・IS-IS・BGP AS・SRv6)", session: "BGP のセッション (点線の弧。iBGP / eBGP)"}
+  vrf:     {name: VRF,  color: overlay, link: VRF のインタフェースのサブネット, node: "PE に RD・RT、VRF の先の端末にゲートウェイ", session: "RT の合う PE の間の L3VPN (点線の弧)。VRF ごとに 1 枚"}
 
 # 大きな図の分割 (v0.2): 1 枚の機器 (まとめた後) が max-nodes を超え、ゾーンが 2 つ以上あれば、
 # ゾーンの概要 (ゾーンを 1 つのノードに、線はゾーンの間の接続の本数) と、ゾーンごとの図に分ける

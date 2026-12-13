@@ -205,3 +205,14 @@ def test_layers():
     assert r.layer.sessions == [("PE1", "PE2", "iBGP")]
     assert "iBGP→" not in " ".join(r.layer.nodes.values())       # 相手は loopback で引ける
     assert annotate(m2, r.graph, "l2").empty
+
+
+def test_vrf_layer():
+    from d2v.diagram import layers_of
+    m = _m("sample_srv6_lab.yaml")
+    assert layers_of(m) == ["l2", "l3", "routing", "vrf:CUST-A"]
+    d = render(m, notation=NOTATION, layer="vrf:CUST-A")
+    assert d.layer.sessions == [("PE1", "PE2", "L3VPN CUST-A")]
+    assert d.layer.nodes["PE1"] == "RD 65000:101 · RT 65000:100" and d.layer.nodes["CE1"] == "GW 192.168.1.1"
+    assert "P1" not in d.layer.nodes                          # アンダーレイの P は VRF に入らない
+    assert NOTATION["palettes"]["layer"]["overlay"] in d.svg and "VRF CUST-A に入る" in d.svg

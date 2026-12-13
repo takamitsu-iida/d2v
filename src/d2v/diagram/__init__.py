@@ -19,14 +19,14 @@ from typing import Any
 
 import yaml
 
-from d2v.diagram.layers import LAYERS, LayerInfo, annotate
+from d2v.diagram.layers import LAYERS, LayerInfo, annotate, vrf_names
 from d2v.diagram.layout import Placement, layout
 from d2v.diagram.metrics import measure, stability
 from d2v.diagram.semantics import NO_SITE, NO_ZONE, SiteGraph, device_sites, build, neighborhood, restrict, site_ids, zone_overview, zones
 from d2v.diagram.svg import render_svg
 
 __all__ = ["Diagram", "load_notation", "render", "views", "site_ids", "stability", "build", "layout", "measure",
-           "NO_ZONE", "NO_SITE", "LAYERS", "has_layer", "device_sites"]
+           "NO_ZONE", "NO_SITE", "LAYERS", "has_layer", "device_sites", "vrf_names", "layers_of"]
 
 REQUIRED = ("version", "tiers", "shapes", "palettes", "links", "line-width")
 
@@ -94,3 +94,8 @@ def has_layer(model: dict, *, notation: dict, layer: str, site: str | None = Non
     elif view == "zones":
         return False
     return not annotate(model, g, layer).empty
+
+
+def layers_of(model: dict) -> list[str]:
+    """描けるレイヤーの名前: l2・l3・routing と、モデルの VRF ごとの vrf:<名前>。"""
+    return list(LAYERS) + [f"vrf:{n}" for n in vrf_names(model)]

@@ -3,6 +3,8 @@
 - l2      リンクに VLAN (アクセス A 10 / トランク T 10,20 n999)。機器は VLAN を持つものを色に
 - l3      リンクにサブネット (両端のアドレスのあるインタフェース)。機器に SVI・Loopback・HSRP / VRRP の仮想 IP
 - routing リンクに OSPF のエリア・IS-IS。機器にプロセス (OSPF 1・BGP AS・IS-IS のタグ)。BGP のセッションを点線で
+- vrf:<名前>  1 つの VRF (L3VPN)。VRF のインタフェースのリンクにサブネット、PE に RD・RT、VRF の先の端末にゲートウェイ。
+          RT の合う PE の間に VPN の点線の弧 (アンダーレイの線は灰色のまま。VPN がその上を通ることを示す)
 
 モデルの値だけを読み、推測しない。レイヤーに当たる物が無ければ空 (図を作らない)。
 """
@@ -229,8 +231,60 @@ def _routing(nm: _D, g: SiteGraph) -> LayerInfo:
     return info
 
 
+def vrf_names(model: _D) -> list[str]:
+    """モデルの VRF の名前 (layer3-layer/vrf の順)。"""
+    return [str(v["name"]) for v in (_nm(model).get("layer3-layer") or {}).get("vrf") or [] if v.get("name")]
+
+
+def _vrf(nm: _D, g: SiteGraph, name: str) -> LayerInfo:
+    info = LayerInfo(f"vrf:{name}")
+    l3 = nm.get("layer3-layer") or {}
+    v = next((x for x in l3.get("vrf") or [] if str(x.get("name")) == name), None)
+    if v is None:
+        return info
+    ifs = {(str(x.get("device-id")), str(x.get("interface-id"))): x.get("addresses") or []
+           for x in l3.get("layer3-interface-config") or [] if str(x.get("vrf") or "") == name}
+    pe: dict[str, str] = {}
+    for d in v.get("device") or []:
+        did = str(d.get("device-id"))
+        if did in g.nodes:
+            pe[did] = " · ".join(x for x in (f"RD {d['rd']}" if d.get("rd") else "",
+                                            f"RT {','.join(map(str, v.get('route-target-export') or []))}"
+                                            if v.get("route-target-export") else "") if x)
+    gw = {str(h.get("device-id")): str(h.get("default-gateway") or "") for h in l3.get("host-config") or []}
+    for i, lk in enumerate(g.links):
+        nets: list[str] = []
+        hit = False
+        for d, names in _ends(nm, g, i):
+            for f in names:
+                if (d, f) in ifs:
+                    hit = True
+                    for a in ifs[(d, f)]:
+                        n = _net(a)
+                        if n and n not in nets:
+                            nets.append(n)
+        if not hit:
+            continue
+        info.links[i] = " / ".join(nets[:2]) + (" …" if len(nets) > 2 else "")
+        for d in (lk.a, lk.b):
+            if d in pe:
+                continue
+            info.nodes.setdefault(d, f"GW {gw[d]}" if gw.get(d) else "")
+    info.nodes.update(pe)
+    # VPN: 互いの RT が合う PE の組 (片方の export を他方が import する)
+    imp, exp = set(map(str, v.get("route-target-import") or [])), set(map(str, v.get("route-target-export") or []))
+    ps = sorted(pe, key=natural_key)
+    if imp & exp:
+        for k, a in enumerate(ps):
+            for b in ps[k + 1:]:
+                info.sessions.append((a, b, f"L3VPN {name}"))
+    return info
+
+
 def annotate(model: _D, g: SiteGraph, layer: str) -> LayerInfo:
-    if layer not in LAYERS:
-        raise ValueError(f"レイヤー {layer} はありません ({', '.join(LAYERS)})")
     nm = _nm(model)
+    if layer.startswith("vrf:"):
+        return _vrf(nm, g, layer[4:])
+    if layer not in LAYERS:
+        raise ValueError(f"レイヤー {layer} はありません ({', '.join(LAYERS)}・vrf:<名前>)")
     return {"l2": _l2, "l3": _l3, "routing": _routing}[layer](nm, g)
