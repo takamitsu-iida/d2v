@@ -82,9 +82,10 @@ git clone https://github.com/yourname/d2v.git
 cd d2v
 
 # 2. 依存をインストール（.venv を自動作成し uv.lock で固定）
-uv sync                          # d2v 本体のみ
-uv sync --extra web              # ブラウザ GUI も使う場合
-uv sync --extra web --extra dev  # 開発（テスト）も行う場合
+uv sync --extra llm                          # LLM と Graphviz の経路 (main.py)
+uv sync --extra llm --extra web              # ブラウザ GUI も使う場合
+uv sync --extra llm --extra web --extra dev  # 開発（テスト）も行う場合
+uv sync                                      # 決定論の構成図 (d2v.diagram) だけ。依存は PyYAML のみ
 
 # 3. 環境変数ファイルの作成
 cp .env.example .env
@@ -111,7 +112,7 @@ uv run python main.py -i examples/sample_topology_small.yaml
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -e .            # GUI も使うなら: pip install -e '.[web]'
+pip install -e '.[llm]'     # GUI も使うなら: pip install -e '.[llm,web]'。構成図だけなら pip install -e .
 ```
 
 </details>
@@ -505,6 +506,27 @@ LLM は以下の観点で 10 点満点で評価します。ルールベースチ
 
 <br><br>
 
+## diagram — 決定論の構成図（表記の規約に従う。LLM・Graphviz なし）
+
+`d2v.diagram` は、表記の規約 (`notation.yaml`。configbrain2 の `docs/diagram/notation.yaml` が社内標準の正本) を読み、拠点の図を決定論で描きます。依存は PyYAML だけです (`uv sync` / `pip install -e .`)。
+
+```bash
+python -m d2v.diagram yang/examples/sample_enterprise_sites.yaml --notation tests/fixtures/notation.yaml --all-sites -o output/diagram
+python -m d2v.diagram examples/sample_topology_medium.yaml --notation tests/fixtures/notation.yaml --positions output/diagram/sample_topology_medium.positions.json
+```
+
+- **意味付け** (`semantics.py`): 段は role → device-type (規約の tiers)。role の無いスイッチは名前 (core・dist・acc・spine・leaf など) から、だめなら接続から推測し、推測の印 (?) を付ける。冗長の組 (MLAG・HSRP / VRRP・互いにつながる 2 台・同じ相手の 2 台・名前の番号違い)、LAG を 1 本に、同じ機器につながる同じ種類の端末 3 台以上を ×N に、拠点の図では WAN の回線とキャリアの網 / 相手の拠点
+- **配置** (`layout.py`): 段ごとの行に置き、重心法で交差を減らす。組は A 系が左、ゾーンは行の中でまとめる。`positions` (前の出力) を渡すと、ある機器は動かさず、新しい機器だけを空いた所に置く。`pinned: true` は人の手直しとして優先
+- **描画** (`svg.py`): 形 = 機器の種類、色 = ゾーン、状態は枠と印 (`overlay`)、線の種類 = リンクの種類、太さ = 帯域、凡例は使った表現だけ。要素に `data-host` / `data-link`
+- **物差し** (`metrics.py`): 段の順・組の左右の違反、交差、重なり、線が機器の上を通る数、線の長さ。`stability()` で前の位置からの動き
+
+```python
+from d2v.diagram import load_notation, render
+d = render(model, notation=load_notation("notation.yaml"), site="HQ",
+           overlay={"hq-core-01": {"status": ["warn"], "note": "WARN 2 件"}}, positions=saved)
+d.svg, d.positions, d.metrics, d.warnings
+```
+
 ## dot — LLM 非依存の決定論的生成（オフライン・フォールバック）
 
 LLM を一切使わず、`iida-network-model` YAML から Graphviz DOT を**決定論的に**組み立てて
@@ -847,8 +869,8 @@ GUI 用の追加依存（FastAPI / Uvicorn）は optional extra `web` として�
 
 ```bash
 # GUI 依存を含めてインストール
-uv sync --extra web          # uv の場合
-# pip install -e '.[web]'    # pip の場合
+uv sync --extra llm --extra web          # uv の場合
+# pip install -e '.[llm,web]'            # pip の場合
 
 # サーバを起動（既定は http://127.0.0.1:8000）
 uv run python main.py serve  # または .venv 有効化後に python main.py serve

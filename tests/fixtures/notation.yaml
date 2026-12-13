@@ -1,0 +1,270 @@
+# 構成図の表記の規約 (社内標準)。版・状態・承認は下の version・status・approved_by・approved_on だけに書く
+#
+# 説明は notation.md。設計は design.md の 5 章・6.5。
+# - 描画のエンジン (d2v) はこのファイルを読んで描く。色・形・線をコードに書かない
+# - 凡例はこのファイルから作り、図に規約の版 (version) を書く
+# - 社内標準なので、変更と承認は人が行う (approved_by に人の名前。claude は使えない)
+# - 置き場 (d2v か資産のリポジトリか) は design.md の 11 章で決める。決まるまで設計書の隣に置く
+
+version: "0.1"
+status: approved            # draft | approved
+approved_by: 飯田
+approved_on: "2026-12-13"
+
+# ---------------------------------------------------------------------------
+# 原則: 一つの表現の手段には一つの意味だけを割り当てる
+# ---------------------------------------------------------------------------
+channels:
+  position-vertical: tier          # 2D の上下 = 段。2.5D では上下 = フロアだけ
+  position-horizontal: redundancy  # 冗長の組: A 系を左、B 系を右
+  shape: device-type
+  color: per-view                  # 1 枚の図で 1 つの意味。views の color で決める
+  frame-and-badge: status          # 状態は枠と印。色を占有しない
+  line-pattern: link-kind
+  line-width: bandwidth
+  label: per-view
+  id: short-id
+
+# ---------------------------------------------------------------------------
+# 段 (上から順)。意味付けは role を先に、無ければ device-type で決める
+# ---------------------------------------------------------------------------
+tiers:
+  - id: external
+    name: 外部
+    note: インターネット・キャリアの網 (回線の network)・クラウド。モデルの機器ではない仮のノード
+  - id: edge
+    name: エッジ
+    roles: [border]
+  - id: security
+    name: セキュリティ
+    device-types: [firewall]
+  - id: core
+    name: コア
+    roles: [core, spine]
+  - id: distribution
+    name: ディストリビューション
+    roles: [distribution]
+  - id: access
+    name: アクセス
+    roles: [access, leaf]
+  - id: service
+    name: サービス
+    device-types: [load-balancer]
+  - id: endpoint
+    name: 端末
+    device-types: [server, host]
+
+# 段に入れない機器
+side-bands:
+  - id: management
+    name: 管理 (Out-of-Band)
+    roles: [oob]
+    place: right            # 図の右端の帯にまとめる
+
+# role が無い / other のときの device-type からの段
+tier-fallback:
+  router: edge
+  switch: access
+  firewall: security
+  load-balancer: service
+  server: endpoint
+  host: endpoint
+# それでも決まらない機器は接続から推測する。推測した段は図の上で印 (badge: guessed) を付け、
+# 一覧で「推測」と出す
+tier-guess-badge: guessed
+
+# ---------------------------------------------------------------------------
+# 冗長の組
+# ---------------------------------------------------------------------------
+redundancy:
+  pair-rule: 同じ段・同じ役割で、同じ相手 (上下の段) につながる 2 台を組とする。MLAG の peer、HSRP / VRRP の同じグループも組
+  order: 組の中は device-id の自然な順 (数字は数として比べる)。先が A 系 (左)、後が B 系 (右)
+  override: モデルの design-note ではなく、位置の保存 (design.md 6.4) で人が入れ替えたものを優先する
+  circuit: 回線は role の primary を A 系 (左)、backup を B 系 (右)
+
+# ---------------------------------------------------------------------------
+# 形 (機器の種類)。ベンダーのアイコンは使わない。塗りは色の意味に使うので、形は輪郭で見分ける
+# ---------------------------------------------------------------------------
+shapes:
+  router:        {shape: circle,        mark: arrows-cross,  note: ルータの慣習に合わせて円}
+  switch:        {shape: rect,          mark: arrows-parallel}
+  firewall:      {shape: rect,          mark: brick}
+  load-balancer: {shape: hexagon}
+  server:        {shape: rect-tall}
+  host:          {shape: rect-small,    rounded: true}
+  unknown:       {shape: rect,          dashed: true,        note: device-type の無い機器}
+  # 機器ではないノード
+  carrier-network: {shape: cloud,       note: 回線の network。名前を中に書く}
+  internet:        {shape: cloud}
+  site:            {shape: house,       note: 段 1 の拠点}
+  site-type:       {shape: rect,        stacked: true,       note: 段 0 の拠点の型。重ねた箱に ×N}
+  aggregate:       {stacked: true,      note: まとめた機器はもとの形を重ねて ×N}
+
+# L3 スイッチ (switch で L3 のインタフェースがある) は形を変えず、印 l3 を足す
+shape-marks:
+  l3: {glyph: "L3", place: bottom-right}
+
+# ---------------------------------------------------------------------------
+# 色。図の種類ごとに 1 つの意味だけに使う (views)
+# 色覚の多様性に配慮した Okabe-Ito の色を使う。8 色を超える分類は灰色の濃淡と名前で分ける
+# ---------------------------------------------------------------------------
+palettes:
+  categorical:            # ゾーン・拠点の型・地域など、順番の無い分類
+    - "#0072B2"   # 青
+    - "#E69F00"   # 橙
+    - "#009E73"   # 緑
+    - "#CC79A7"   # 赤紫
+    - "#56B4E9"   # 空色
+    - "#D55E00"   # 朱
+    - "#F0E442"   # 黄 (文字の背景には使わない)
+    - "#000000"   # 黒
+  overflow: "#999999"
+  layer:                  # レイヤーの図
+    physical: "#000000"
+    l2: "#0072B2"
+    l3: "#009E73"
+    routing: "#E69F00"
+    overlay: "#CC79A7"
+    management: "#999999"
+  status:                 # 変更・ずれの図だけで色に使う。ほかの図では枠と印
+    ok: "#009E73"
+    warn: "#E69F00"
+    fail: "#D55E00"
+    added: "#0072B2"
+    removed: "#999999"
+    drift: "#CC79A7"
+  neutral:                # 色に意味を持たせない部分
+    line: "#333333"
+    fill: "#FFFFFF"
+    frame: "#666666"
+    text: "#000000"
+
+# ---------------------------------------------------------------------------
+# 状態 (枠と印)。色を使わずに重ねる。印は機器の右上
+# ---------------------------------------------------------------------------
+status-marks:
+  fail:    {frame: double,    badge: "✕", note: 組み立て・試験の FAIL / BLOCKED}
+  warn:    {frame: dashed,    badge: "!", note: WARN・信頼度の低い部品}
+  guessed: {frame: dotted,    badge: "?", note: 段・組・種類を推測した}
+  added:   {frame: solid-bold, badge: "+", note: 変更で足す}
+  removed: {frame: dashed,    badge: "−", strike: true, note: 変更で外す}
+  drift:   {frame: solid-bold, badge: "≠", note: 点検でモデルと違う}
+  unsupported: {frame: dotted, badge: "⊘", note: model-unsupported (部品の無い設定)}
+
+# ---------------------------------------------------------------------------
+# 線
+# ---------------------------------------------------------------------------
+links:
+  physical:      {pattern: solid,  note: physical-connection}
+  lag:           {pattern: solid,  mark: ellipse, label: "×{members}", note: 束ねた物理の線を 1 本にし、楕円と本数を付ける (ShowNet 式)}
+  wan-primary:   {pattern: double, note: 回線の role primary}
+  wan-backup:    {pattern: double-dashed, note: 回線の role backup}
+  tunnel:        {pattern: dotted, note: トンネル・オーバーレイ (SRv6・GRE・IPsec など)}
+  management:    {pattern: dashed, width-fixed: 1, color: "#999999", note: Out-of-Band の管理}
+  riser:         {pattern: solid,  direction: vertical, note: 2.5D のフロアをまたぐ線}
+  inter-building: {pattern: solid, direction: horizontal, note: 2.5D の建物の間の線}
+
+# 線の太さ = 帯域 (物理は port-speed-gbps、回線は bandwidth-mbps を Mbps にそろえる)
+# 下限以上の最も大きいものを使う。帯域が無い線は細い破線ではなく最も細い実線にし、ラベルに "?" を付ける
+line-width:
+  - {min-mbps: 0,      width: 1}
+  - {min-mbps: 1000,   width: 1.5}
+  - {min-mbps: 10000,  width: 2.5}
+  - {min-mbps: 40000,  width: 3.5}
+  - {min-mbps: 100000, width: 5}
+  - {min-mbps: 400000, width: 7}
+line-width-unknown-label: "?"
+
+# VLAN は線にしない (ShowNet 式)。インタフェースの端に印を付ける (段 3 と L2 の図だけ)
+vlan-marks:
+  access:  {glyph: filled-circle, label: "{vlan}"}
+  trunk:   {glyph: hollow-circle, label: "{allowed}"}
+  native:  {label-suffix: "n"}
+
+# ---------------------------------------------------------------------------
+# ID (ShowNet 式)。図に入らない情報は表に逃がし、ID で引く
+# ---------------------------------------------------------------------------
+ids:
+  device: device-id が 12 文字以内ならそのまま、長ければ短い ID を作って位置の保存と一緒に保存する (毎回変わらない)
+  link: "L{n:03d}"          # 図の範囲ごとに、connection-id の順で振り、保存する
+  circuit: circuit-id
+  max-length: 12
+
+# ---------------------------------------------------------------------------
+# まとめ (×N)
+# ---------------------------------------------------------------------------
+aggregate:
+  endpoint: {min: 3, rule: 同じ機器につながる同じ device-type の端末}
+  access-switch: {min: 4, rule: 同じ拠点・同じ段で、上の段への接続の形が同じスイッチ}
+  site: {min: 2, rule: 段 0 では同じ拠点の型の拠点}
+  label: "×{n}"
+
+# ---------------------------------------------------------------------------
+# 図の段 (design.md 4 章) ごとの決まり
+# ---------------------------------------------------------------------------
+views:
+  concept:
+    level: 0
+    node: site-type
+    color: site-type
+    label: [name, count]
+    layout: template
+  wide-area:
+    level: 1
+    node: site
+    color: region
+    label: [name, circuit-bandwidth]
+    layout: metro             # 線を 0・45・90 度にそろえる
+  site:
+    level: 2
+    node: device
+    color: zone
+    label: [short-id, name, interface-at-ends]
+    layout: layered
+    allow-2_5d: true
+  device:
+    level: 3
+    node: device
+    color: layer
+    label: [short-id, name, interface, address, vlan]
+    layout: radial-or-layered
+  layer:
+    color: layer
+    note: 拠点の図と同じ配置に 1 つのレイヤーを重ねる。ほかのレイヤーは灰色
+  path:
+    color: none
+    highlight: {pattern: solid, width-add: 2, color: "#0072B2"}
+    note: 経路の機器と線だけを太く、ほかは灰色
+  change:
+    color: status
+    note: 変更の前後。変わらないものは灰色
+  drift:
+    color: status
+    note: 点検のずれ。ずれていないものは灰色
+
+# ---------------------------------------------------------------------------
+# 2.5D (design.md 6.5)
+# ---------------------------------------------------------------------------
+view-2_5d:
+  views: [site]
+  condition: 同じ建物の機器が 2 つ以上のフロアに分かれているときだけ選べる
+  default: false
+  projection: {skew-deg: 30, scale-y: 0.5}   # 視点は固定して回さない
+  plane-gap: 140
+  label: horizontal                          # 文字は斜めにしない
+  order: floor-level の小さい順に下から積む
+  unknown-floor: {plane: フロア不明, place: top, status: warn}
+  buildings: 建物ごとに積んだ図を横に並べる
+
+# ---------------------------------------------------------------------------
+# 文字・凡例
+# ---------------------------------------------------------------------------
+text:
+  font: sans-serif           # 日本語は Noto Sans JP 相当
+  min-size-pt: 8             # 印刷で読める大きさ
+  name-max: 24               # 超える名前は省略し、ID で表を引く
+legend:
+  always: true
+  only-used: true            # 図で使った表現だけを出す
+  place: bottom-right
+  show-version: true         # "表記の規約 v{version}"

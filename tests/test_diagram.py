@@ -1,0 +1,144 @@
+"""決定論の構成図 (d2v.diagram) のテスト。Graphviz・LLM は要らない。
+
+表記の規約は tests/fixtures/notation.yaml (configbrain2 の docs/diagram/notation.yaml の写し)。
+"""
+
+from __future__ import annotations
+
+import copy
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+from d2v.diagram import load_notation, render, site_ids, stability
+
+ROOT = Path(__file__).resolve().parent.parent
+NOTATION = load_notation(ROOT / "tests" / "fixtures" / "notation.yaml")
+
+
+def _m(name: str) -> dict:
+    for d in (ROOT / "yang" / "examples", ROOT / "examples"):
+        if (d / name).exists():
+            return yaml.safe_load((d / name).read_text(encoding="utf-8"))
+    raise FileNotFoundError(name)
+
+
+def test_deterministic():
+    m = _m("sample_topology_medium.yaml")
+    a = render(m, notation=NOTATION)
+    b = render(copy.deepcopy(m), notation=NOTATION)
+    assert a.svg == b.svg and a.positions == b.positions
+
+
+def test_tiers_from_role_and_type():
+    d = render(_m("sample_campus_cisco.yaml"), notation=NOTATION)
+    t = {n.id: n.tier for n in d.graph.nodes.values()}
+    assert t["wan-rtr01"] == "edge" and t["core-sw01"] == "core"
+    assert t["floor1-sw01"] == "access" and t["dhcp-srv01"] == "endpoint"
+    assert d.metrics["guessed"] == 0
+
+
+def test_tiers_guessed_for_switch_without_role():
+    d = render(_m("sample_topology_medium.yaml"), notation=NOTATION)
+    n = d.graph.nodes
+    assert n["core-sw-01"].tier == "core" and n["core-sw-01"].guessed
+    assert n["office-dist-01"].tier == "distribution"
+    assert n["office-acc-01"].tier == "access"
+    assert n["fw-01"].tier == "security" and not n["fw-01"].guessed
+    assert any("推測" in w for w in d.warnings)
+    m = d.metrics
+    assert m["tier_violations"] == 0 and m["pair_violations"] == 0 and m["overlaps"] == 0
+
+
+def test_lag_merged():
+    d = render(_m("sample_campus_cisco.yaml"), notation=NOTATION)
+    lags = [lk for lk in d.graph.links if lk.kind == "lag"]
+    assert len(lags) == 1 and lags[0].members == 2 and lags[0].mbps == 20000
+    assert 'data-kind="lag"' in d.svg and "×2" in d.svg
+
+
+def test_pairs_and_circuits():
+    m = _m("sample_enterprise_sites.yaml")
+    assert site_ids(m)[:2] == ["HQ", "DC1"]
+    d = render(m, notation=NOTATION, site="HQ")
+    assert ("hq-core-01", "hq-core-02") in d.graph.pairs and ("hq-rt-01", "hq-rt-02") in d.graph.pairs
+    pos = d.placement.pos
+    assert pos["hq-core-01"][0] < pos["hq-core-02"][0]
+    ext = {n.id: n.type for n in d.graph.nodes.values() if n.kind == "external"}
+    assert ext.get("net:ipvpn-a") == "carrier-network" and ext.get("site:DC1") == "site"
+    kinds = {lk.kind for lk in d.graph.links}
+    assert {"wan-primary", "wan-backup"} <= kinds
+    # 拠点の図には別の拠点の機器を入れない
+    assert all(n.site in ("HQ", "") for n in d.graph.nodes.values())
+
+
+def test_aggregate_endpoints():
+    m = _m("sample_topology_medium.yaml")
+    d = render(m, notation=NOTATION)
+    aggs = [n for n in d.graph.nodes.values() if n.kind == "aggregate"]
+    assert aggs and all(len(a.members) >= 3 for a in aggs)
+    full = render(m, notation=NOTATION, aggregate=False)
+    assert not any(n.kind == "aggregate" for n in full.graph.nodes.values())
+    assert len(full.graph.nodes) > len(d.graph.nodes)
+
+
+def test_overlay_and_legend():
+    d = render(_m("sample_campus_cisco.yaml"), notation=NOTATION,
+               overlay={"core-sw01": {"status": ["fail"], "note": "FAIL 1 件"}})
+    assert 'data-host="core-sw01"' in d.svg and "FAIL 1 件" in d.svg
+    assert "✕" in d.svg
+    assert 'data-notation-version="0.1"' in d.svg and "表記の規約 v0.1" in d.svg
+    assert "トンネル" not in d.svg          # 使っていない表現は凡例に出さない
+
+
+def test_positions_stable_and_pinned():
+    m = _m("sample_topology_medium.yaml")
+    d1 = render(m, notation=NOTATION, aggregate=False)
+    d2 = render(m, notation=NOTATION, positions=d1.positions, aggregate=False)
+    assert stability(d1.positions, d2.positions)["moved"] == 0
+    # 機器を 1 台足しても、ほかの機器は動かない
+    m2 = copy.deepcopy(m)
+    m2["network-model"]["physical-layer"]["device"].append(
+        {"device-id": "pc-05", "device-type": "host", "zone": "office"})
+    m2["network-model"]["physical-layer"]["physical-connection"].append(
+        {"connection-id": "pc05", "endpoint": [{"device-id": "office-acc-02", "interface-id": "Gi0/9"},
+                                               {"device-id": "pc-05", "interface-id": "eth0"}]})
+    d3 = render(m2, notation=NOTATION, positions=d1.positions, aggregate=False)
+    assert "pc-05" in d3.placement.pos
+    st = stability(d1.positions, d3.positions)
+    assert st["moved"] <= 2, st
+    # 人が動かした位置 (pinned) を優先する
+    saved = copy.deepcopy(d1.positions)
+    saved["nodes"]["fw-01"] = {"x": 999.0, "y": 50.0, "pinned": True}
+    d4 = render(m, notation=NOTATION, positions=saved, aggregate=False)
+    assert d4.placement.pos["fw-01"] == (999.0, 50.0) and d4.positions["nodes"]["fw-01"]["pinned"]
+    # 短い ID は保存したものを使い続ける
+    assert d4.positions["link-ids"] == d1.positions["link-ids"]
+
+
+def test_management_band():
+    m = _m("sample_campus_cisco.yaml")
+    m = copy.deepcopy(m)
+    pl = m["network-model"]["physical-layer"]
+    pl["device"].append({"device-id": "oob-sw01", "device-type": "switch", "role": "oob"})
+    pl["physical-connection"].append({"connection-id": "oob1", "endpoint": [
+        {"device-id": "oob-sw01", "interface-id": "Gi1/0/1"}, {"device-id": "core-sw01", "interface-id": "Gi0/0"}]})
+    d = render(m, notation=NOTATION)
+    assert d.graph.nodes["oob-sw01"].band == "management"
+    assert d.placement.band_box is not None
+    assert any(lk.kind == "management" for lk in d.graph.links)
+
+
+def test_notation_required_keys():
+    with pytest.raises(ValueError):
+        load_notation({"version": "0.1"})
+
+
+def test_no_heavy_imports():
+    code = ("import sys, d2v.diagram; bad=[m for m in ('graphviz','openai','anthropic','matplotlib','pydantic') "
+            "if m in sys.modules]; print(bad); sys.exit(1 if bad else 0)")
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr

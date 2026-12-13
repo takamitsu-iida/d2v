@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.12'",
@@ -183,6 +183,15 @@ name = "d2v"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "pyyaml" },
+]
+
+[package.optional-dependencies]
+dev = [
+    { name = "httpx" },
+    { name = "pytest" },
+]
+llm = [
     { name = "anthropic" },
     { name = "graphviz" },
     { name = "matplotlib" },
@@ -194,12 +203,6 @@ dependencies = [
     { name = "pyyaml" },
     { name = "rich" },
 ]
-
-[package.optional-dependencies]
-dev = [
-    { name = "httpx" },
-    { name = "pytest" },
-]
 web = [
     { name = "fastapi" },
     { name = "python-multipart" },
@@ -208,23 +211,24 @@ web = [
 
 [package.metadata]
 requires-dist = [
-    { name = "anthropic", specifier = ">=0.25" },
+    { name = "anthropic", marker = "extra == 'llm'", specifier = ">=0.25" },
     { name = "fastapi", marker = "extra == 'web'", specifier = ">=0.110" },
-    { name = "graphviz" },
+    { name = "graphviz", marker = "extra == 'llm'" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.27" },
-    { name = "matplotlib" },
-    { name = "openai", specifier = ">=1.0" },
-    { name = "pillow" },
-    { name = "pydantic", specifier = ">=2.0" },
-    { name = "pydantic-settings", specifier = ">=2.0" },
+    { name = "matplotlib", marker = "extra == 'llm'" },
+    { name = "openai", marker = "extra == 'llm'", specifier = ">=1.0" },
+    { name = "pillow", marker = "extra == 'llm'" },
+    { name = "pydantic", marker = "extra == 'llm'", specifier = ">=2.0" },
+    { name = "pydantic-settings", marker = "extra == 'llm'", specifier = ">=2.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7.0" },
-    { name = "python-dotenv", specifier = ">=1.0" },
+    { name = "python-dotenv", marker = "extra == 'llm'", specifier = ">=1.0" },
     { name = "python-multipart", marker = "extra == 'web'", specifier = ">=0.0.9" },
     { name = "pyyaml" },
-    { name = "rich" },
+    { name = "pyyaml", marker = "extra == 'llm'" },
+    { name = "rich", marker = "extra == 'llm'" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'web'", specifier = ">=0.29" },
 ]
-provides-extras = ["dev", "web"]
+provides-extras = ["llm", "dev", "web"]
 
 [[package]]
 name = "distro"

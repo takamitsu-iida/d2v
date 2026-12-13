@@ -1,0 +1,391 @@
+"""意味付け: モデルから、段・冗長の組・まとめ (×N)・リンクの種類を決める。
+
+配置 (layout.py) と描画 (svg.py) はここで決めた意味だけを使う。決定論で、LLM は使わない。
+段は表記の規約 (notation) の tiers / side-bands / tier-fallback に従う。role の無いスイッチだけは
+接続から推測し、推測であることを印 (guessed) で示す (規約の「それでも決まらない機器は接続から推測する」)。
+"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+from typing import Any
+
+_D = dict[str, Any]
+
+
+def natural_key(s: str) -> list:
+    """数字を数として比べる並べ替えのキー (rt-2 < rt-10)。"""
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", str(s))]
+
+
+@dataclass
+class Node:
+    id: str
+    name: str = ""
+    kind: str = "device"          # device | aggregate | external
+    type: str = ""                # device-type か、external の種類 (carrier-network・site・internet)
+    role: str = ""
+    tier: str = ""
+    band: str = ""                # side-band の ID (management)。段に入らない
+    guessed: bool = False         # 段を推測した
+    zone: str = ""
+    site: str = ""
+    building: str = ""
+    floor: str = ""
+    floor_level: int | None = None
+    l3: bool = False
+    members: list[str] = field(default_factory=list)   # aggregate の中身
+
+
+@dataclass
+class Link:
+    id: str                       # 図の上の短い ID は layout が振る。ここはもとの ID
+    a: str
+    b: str
+    a_if: str = ""
+    b_if: str = ""
+    kind: str = "physical"        # physical | lag | wan-primary | wan-backup | tunnel | management
+    mbps: int | None = None
+    members: int = 1
+    source: list[str] = field(default_factory=list)    # もとの connection-id / circuit-id
+
+
+@dataclass
+class SiteGraph:
+    nodes: dict[str, Node]
+    links: list[Link]
+    pairs: list[tuple[str, str]]  # (A 系, B 系)
+    tiers: list[str]              # 規約の段の順 (空の段も含む)
+    tier_names: dict[str, str]
+    bands: list[str]
+    band_names: dict[str, str]
+    warnings: list[str] = field(default_factory=list)
+
+    def neighbors(self, nid: str, *, skip_management: bool = True) -> set[str]:
+        out = set()
+        for lk in self.links:
+            if skip_management and lk.kind == "management":
+                continue
+            if lk.a == nid:
+                out.add(lk.b)
+            elif lk.b == nid:
+                out.add(lk.a)
+        return out
+
+
+# ---------------------------------------------------------------------------
+
+
+def _nm(model: _D) -> _D:
+    return model.get("network-model", model) if isinstance(model, dict) else {}
+
+
+def site_ids(model: _D) -> list[str]:
+    """図を描ける拠点の ID。sites/site の順、無ければ機器の location/site-id から。"""
+    nm = _nm(model)
+    listed = [str(s["site-id"]) for s in (nm.get("sites") or {}).get("site") or [] if s.get("site-id")]
+    used = []
+    for d in (nm.get("physical-layer") or {}).get("device") or []:
+        s = str(((d.get("location") or {}).get("site-id")) or "")
+        if s and s not in used:
+            used.append(s)
+    return [s for s in listed if s in used] + [s for s in used if s not in listed]
+
+
+def _speed_mbps(dev: _D | None, ifname: str) -> int | None:
+    for i in (dev or {}).get("interface") or []:
+        if i.get("interface-id") == ifname and i.get("port-speed-gbps"):
+            return int(i["port-speed-gbps"]) * 1000
+    return None
+
+
+_MGMT_IF = re.compile(r"^(management|mgmt|me\d|fxp0|em0)", re.I)
+
+
+def build(model: _D, notation: _D, *, site: str | None = None, aggregate: bool = True) -> SiteGraph:
+    nm = _nm(model)
+    pl = nm.get("physical-layer") or {}
+    devices = [d for d in pl.get("device") or [] if isinstance(d, dict) and d.get("device-id")]
+    if site:
+        devices = [d for d in devices if str((d.get("location") or {}).get("site-id") or "") == site]
+    dev_map = {str(d["device-id"]): d for d in devices}
+
+    tiers = [t["id"] for t in notation["tiers"]]
+    tier_names = {t["id"]: t.get("name", t["id"]) for t in notation["tiers"]}
+    bands = [b["id"] for b in notation.get("side-bands") or []]
+    band_names = {b["id"]: b.get("name", b["id"]) for b in notation.get("side-bands") or []}
+    role_tier = {r: t["id"] for t in notation["tiers"] for r in t.get("roles", [])}
+    type_tier = {ty: t["id"] for t in notation["tiers"] for ty in t.get("device-types", [])}
+    role_band = {r: b["id"] for b in notation.get("side-bands") or [] for r in b.get("roles", [])}
+    fallback = notation.get("tier-fallback") or {}
+
+    # L3 のインタフェースを持つスイッチ (形はそのまま、印 L3)
+    l3dev = set()
+    for d in devices:
+        if any(i.get("ip-address") for i in d.get("interface") or []):
+            l3dev.add(str(d["device-id"]))
+    for s in (nm.get("layer3-layer") or {}).get("l3-interface") or []:
+        if str(s.get("device-id")) in dev_map:
+            l3dev.add(str(s["device-id"]))
+
+    nodes: dict[str, Node] = {}
+    warnings: list[str] = []
+    for d in devices:
+        did = str(d["device-id"])
+        loc = d.get("location") or {}
+        n = Node(id=did, name=str(d.get("device-name") or ""), type=str(d.get("device-type") or ""),
+                 role=str(d.get("role") or ""), zone=str(d.get("zone") or ""), site=str(loc.get("site-id") or ""),
+                 building=str(loc.get("building") or ""), floor=str(loc.get("floor") or ""),
+                 floor_level=loc.get("floor-level"), l3=(d.get("device-type") == "switch" and did in l3dev))
+        if n.role in role_band:
+            n.band = role_band[n.role]
+        elif n.role in role_tier:
+            n.tier = role_tier[n.role]
+        elif n.type in type_tier:
+            n.tier = type_tier[n.type]
+        nodes[did] = n
+
+    links = _links(nm, pl, dev_map, nodes, site)
+
+    # role の無いスイッチ・ルータなどの段
+    _infer_tiers(nodes, links, tiers, fallback, warnings)
+
+    pairs = _pairs(nm, nodes, links, tiers)
+    g = SiteGraph(nodes=nodes, links=links, pairs=pairs, tiers=tiers, tier_names=tier_names,
+                  bands=bands, band_names=band_names, warnings=warnings)
+    if aggregate:
+        _aggregate(g, notation.get("aggregate") or {})
+    return g
+
+
+def _links(nm: _D, pl: _D, dev_map: dict[str, _D], nodes: dict[str, Node], site: str | None) -> list[Link]:
+    # LAG の所属: (device-id, interface-id) → lag-id
+    member: dict[tuple[str, str], str] = {}
+    for lag in (nm.get("layer2-layer") or {}).get("link-aggregation") or []:
+        for m in lag.get("member-interface") or []:
+            member[(str(lag.get("device-id")), str(m.get("interface-id")))] = str(lag.get("lag-id"))
+
+    groups: dict[tuple, list] = defaultdict(list)
+    singles: list[Link] = []
+    for c in pl.get("physical-connection") or []:
+        eps = [e for e in c.get("endpoint") or [] if isinstance(e, dict)]
+        if len(eps) != 2:
+            continue
+        a, b = (str(eps[0].get("device-id")), str(eps[1].get("device-id")))
+        if a not in nodes or b not in nodes:
+            continue
+        ai, bi = str(eps[0].get("interface-id") or ""), str(eps[1].get("interface-id") or "")
+        sp = [s for s in (_speed_mbps(dev_map.get(a), ai), _speed_mbps(dev_map.get(b), bi)) if s]
+        lk = Link(id=str(c.get("connection-id") or f"{a}:{ai}-{b}:{bi}"), a=a, b=b, a_if=ai, b_if=bi,
+                  mbps=min(sp) if sp else None, source=[str(c.get("connection-id") or "")])
+        mgmt = (nodes[a].band == "management" or nodes[b].band == "management"
+                or _MGMT_IF.match(ai) or _MGMT_IF.match(bi))
+        if mgmt:
+            lk.kind = "management"
+        lag = eps[0].get("lag-ref") or member.get((a, ai)) or eps[1].get("lag-ref") or member.get((b, bi))
+        if lag and not mgmt:
+            key = tuple(sorted([a, b])) + (str(lag),)
+            groups[key].append(lk)
+        else:
+            singles.append(lk)
+    for key, ms in groups.items():
+        ms.sort(key=lambda x: natural_key(x.id))
+        first = ms[0]
+        sp = [m.mbps for m in ms if m.mbps]
+        singles.append(Link(id=first.id, a=first.a, b=first.b, a_if=key[2], b_if="", kind="lag", mbps=sum(sp) if len(sp) == len(ms) else None,
+                            members=len(ms), source=[m.id for m in ms]))
+
+    # WAN の回線: この拠点の端からキャリアの網 / 相手の拠点へ
+    if site:
+        for c in (nm.get("sites") or {}).get("circuit") or []:
+            eps = [e for e in c.get("endpoint") or [] if isinstance(e, dict)]
+            mine = [e for e in eps if str(e.get("site-id")) == site]
+            if not mine:
+                continue
+            e = mine[0]
+            dev = str(e.get("device-id") or "")
+            if dev not in nodes:
+                continue
+            if c.get("network"):
+                xid, xtype, xname = f"net:{c['network']}", "carrier-network", str(c["network"])
+            else:
+                other = [o for o in eps if o is not e]
+                if not other:
+                    continue
+                xid, xtype, xname = f"site:{other[0].get('site-id')}", "site", str(other[0].get("site-id"))
+            if xid not in nodes:
+                nodes[xid] = Node(id=xid, name=xname, kind="external", type=xtype, tier="external")
+            role = c.get("role") or "primary"
+            singles.append(Link(id=str(c.get("circuit-id")), a=xid, b=dev, a_if="", b_if=str(e.get("interface-id") or ""),
+                                kind=f"wan-{role}", mbps=c.get("bandwidth-mbps"), source=[str(c.get("circuit-id"))]))
+    singles.sort(key=lambda x: natural_key(x.id))
+    return singles
+
+
+def _infer_tiers(nodes: dict[str, Node], links: list[Link], tiers: list[str], fallback: _D,
+                 warnings: list[str]) -> None:
+    adj: dict[str, set[str]] = defaultdict(set)
+    for lk in links:
+        if lk.kind != "management":
+            adj[lk.a].add(lk.b)
+            adj[lk.b].add(lk.a)
+    # role の無いルータなど (スイッチ以外) は規約の tier-fallback
+    for n in nodes.values():
+        if not n.tier and not n.band and n.type != "switch":
+            if n.type in fallback:
+                n.tier = fallback[n.type]
+            else:
+                n.tier, n.guessed = "access", True
+                warnings.append(f"{n.id}: device-type が無いので段を推測した (アクセス)")
+    open_sw = [n for n in nodes.values() if not n.tier and not n.band]
+    if not open_sw:
+        return
+    # 名前の慣習 (core・spine・dist・acc・leaf など) が分かるものは名前から (推測の印は付ける)
+    by_name = []
+    for n in open_sw:
+        t = _tier_from_name(n.id + " " + n.name)
+        if t:
+            n.tier, n.guessed = t, True
+            by_name.append(n)
+    if by_name:
+        warnings.append("role の無いスイッチの段を名前から推測した: " + ", ".join(
+            f"{n.id}={n.tier}" for n in sorted(by_name, key=lambda n: natural_key(n.id))))
+    open_sw = [n for n in open_sw if not n.tier]
+    if not open_sw:
+        return
+    # 上の段 (コアより上) を起点に、接続の段数を測る
+    core_i = tiers.index("core") if "core" in tiers else 0
+    top = [n.id for n in nodes.values() if n.tier and tiers.index(n.tier) <= core_i]
+    if not top:
+        top = [max(open_sw, key=lambda n: (len(adj[n.id]), [-ord(c) for c in n.id])).id]
+    depth: dict[str, int] = {t: 0 for t in top}
+    q = deque(sorted(top, key=natural_key))
+    while q:
+        u = q.popleft()
+        for v in sorted(adj[u], key=natural_key):
+            if v not in depth and nodes[v].kind != "external":
+                depth[v] = depth[u] + 1
+                q.append(v)
+    is_sw = {n.id for n in open_sw}
+    upper: dict[str, str] = {}
+    for n in open_sw:
+        d = depth.get(n.id)
+        if d is None:
+            upper[n.id] = fallback.get("switch", "access")
+            continue
+        below = [v for v in adj[n.id] if v in is_sw and depth.get(v, -1) > d]
+        upper[n.id] = "" if below else "access"
+    rest = [n for n in open_sw if upper[n.id] == ""]
+    min_d = min((depth[n.id] for n in rest), default=0)
+    for n in open_sw:
+        t = upper[n.id] or ("core" if depth[n.id] == min_d else "distribution")
+        n.tier, n.guessed = t, True
+    warnings.append("role の無いスイッチの段を接続から推測した: " + ", ".join(
+        f"{n.id}={n.tier}" for n in sorted(open_sw, key=lambda n: natural_key(n.id))))
+
+
+_NAME_HINTS = [(re.compile(r"(^|[^a-z])(core|spine|cr)([^a-z]|$)", re.I), "core"),
+               (re.compile(r"(^|[^a-z])(dist|distribution|agg|aggr)([^a-z]|$)", re.I), "distribution"),
+               (re.compile(r"(^|[^a-z])(acc|access|leaf|edge-sw|floor\d*|fl\d+)([^a-z]|$)", re.I), "access")]
+
+
+def _tier_from_name(text: str) -> str:
+    for pat, tier in _NAME_HINTS:
+        if pat.search(text):
+            return tier
+    return ""
+
+
+def _pairs(nm: _D, nodes: dict[str, Node], links: list[Link], tiers: list[str]) -> list[tuple[str, str]]:
+    """冗長の組。決め手の強い順に: MLAG の peer → HSRP / VRRP の同じ仮想 IP の 2 台 → 同じ段・種類・役割で
+    互いにつながり相手を共有する 2 台 → 同じ相手 (互いを除く) を持つのがちょうど 2 台 → 名前の末尾の番号だけが違う 2 台。
+    組の中は ID の自然な順で、先が A 系 (左)。"""
+    adj: dict[str, set[str]] = defaultdict(set)
+    for lk in links:
+        if lk.kind != "management":
+            adj[lk.a].add(lk.b)
+            adj[lk.b].add(lk.a)
+    used: set[str] = set()
+    pairs: list[tuple[str, str]] = []
+
+    def add(a: str, b: str) -> None:
+        if a in used or b in used or a == b or a not in nodes or b not in nodes:
+            return
+        a, b = sorted([a, b], key=natural_key)
+        pairs.append((a, b))
+        used.update([a, b])
+
+    for lag in (nm.get("layer2-layer") or {}).get("link-aggregation") or []:
+        add(str(lag.get("device-id")), str((lag.get("mlag") or {}).get("peer-device-id") or ""))
+    vip: dict[str, set[str]] = defaultdict(set)
+    for f in (nm.get("layer3-layer") or {}).get("first-hop-redundancy") or []:
+        if f.get("virtual-ip-address"):
+            vip[str(f["virtual-ip-address"])].add(str(f.get("device-id")))
+    for v in sorted(vip):
+        if len(vip[v]) == 2:
+            add(*sorted(vip[v], key=natural_key))
+
+    devs = sorted((n for n in nodes.values() if n.kind == "device" and n.tier and n.tier != "endpoint"),
+                  key=lambda n: natural_key(n.id))
+
+    def same_kind(x: Node, y: Node) -> bool:
+        return x.tier == y.tier and x.type == y.type and x.role == y.role
+
+    for i, x in enumerate(devs):
+        for y in devs[i + 1:]:
+            if same_kind(x, y) and y.id in adj[x.id] and (adj[x.id] - {y.id}) & (adj[y.id] - {x.id}):
+                add(x.id, y.id)
+    # 同じ相手・名前の番号で決めるのは、アクセスより上の段だけ (アクセスの兄弟は冗長ではないことが多い)
+    upper = [x for x in devs if x.tier in tiers and "access" in tiers and tiers.index(x.tier) < tiers.index("access")]
+    groups: dict[tuple, list[str]] = defaultdict(list)
+    for x in upper:
+        others = frozenset(v for v in adj[x.id] if not (nodes[v].kind == "device" and same_kind(nodes[v], x)))
+        if others:
+            groups[(x.tier, x.type, x.role, others)].append(x.id)
+    for key in sorted(groups, key=lambda k: natural_key(groups[k][0])):
+        if len(groups[key]) == 2:
+            add(*groups[key])
+    stems: dict[tuple, list[str]] = defaultdict(list)
+    for x in upper:
+        m = re.match(r"^(.*?)[-_]?\d+$", x.id)
+        if m and m.group(1):
+            stems[(x.tier, x.type, x.role, m.group(1))].append(x.id)
+    for key in sorted(stems, key=lambda k: natural_key(stems[k][0])):
+        if len(stems[key]) == 2:
+            add(*stems[key])
+    return pairs
+
+
+def _aggregate(g: SiteGraph, rule: _D) -> None:
+    """同じ機器につながる同じ種類の端末を ×N にまとめる (規約の aggregate.endpoint)。"""
+    mn = int((rule.get("endpoint") or {}).get("min", 3))
+    adj: dict[str, list[Link]] = defaultdict(list)
+    for lk in g.links:
+        adj[lk.a].append(lk)
+        adj[lk.b].append(lk)
+    groups: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for n in g.nodes.values():
+        if n.kind != "device" or n.tier != "endpoint":
+            continue
+        ls = [lk for lk in adj[n.id] if lk.kind != "management"]
+        peers = {lk.b if lk.a == n.id else lk.a for lk in ls}
+        if len(peers) == 1:
+            groups[(next(iter(peers)), n.type)].append(n.id)
+    for (parent, typ), ids in sorted(groups.items()):
+        if len(ids) < mn:
+            continue
+        ids.sort(key=natural_key)
+        aid = f"agg:{parent}:{typ}"
+        first = g.nodes[ids[0]]
+        g.nodes[aid] = Node(id=aid, name=f"{typ} ×{len(ids)}", kind="aggregate", type=typ, tier=first.tier,
+                            zone=first.zone, site=first.site, members=ids)
+        drop = set(ids)
+        sp = [lk.mbps for lk in g.links if (lk.a in drop or lk.b in drop) and lk.mbps]
+        g.links = [lk for lk in g.links if lk.a not in drop and lk.b not in drop]
+        g.links.append(Link(id=f"{aid}", a=parent, b=aid, kind="physical", mbps=min(sp) if sp else None,
+                            source=ids))
+        for i in ids:
+            del g.nodes[i]
+    g.links.sort(key=lambda x: natural_key(x.id))

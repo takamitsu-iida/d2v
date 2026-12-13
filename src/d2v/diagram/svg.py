@@ -1,0 +1,338 @@
+"""描画: 配置 (Placement) と表記の規約 (notation) から SVG を書く。色・形・線は規約から読み、ここに書かない。
+
+- 形 = 機器の種類 (規約の shapes)。色 = 図ごとに 1 つの意味 (拠点の図はゾーン)
+- 状態は枠と印 (status-marks)。overlay で機器ごとに渡す
+- 線の種類 = リンクの種類 (links)、太さ = 帯域 (line-width)
+- 要素に data-host・data-link を付け、使う側 (configbrain の画面) がクリックやツールチップを付けられるようにする
+- 凡例は図で使った表現だけ。規約の版を書く
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from html import escape
+from typing import Any
+
+from d2v.diagram.layout import ICON_CY, NODE_H, NODE_W, Placement
+from d2v.diagram.semantics import Node, SiteGraph, natural_key
+
+_D = dict[str, Any]
+STATUS_ORDER = ["fail", "warn", "unsupported", "drift", "added", "removed", "guessed"]
+FONT = 11          # 8 pt を下回らない (規約の text.min-size-pt)
+
+
+def _e(s: Any) -> str:
+    return escape(str(s), quote=True)
+
+
+_ABBR = [(r"^TwentyFiveGigE", "Twe"), (r"^HundredGigE", "Hu"), (r"^FortyGigabitEthernet", "Fo"),
+         (r"^TenGigabitEthernet", "Te"), (r"^GigabitEthernet", "Gi"), (r"^FastEthernet", "Fa"),
+         (r"^Ethernet", "Eth"), (r"^Port-channel", "Po"), (r"^Management", "Mgmt")]
+
+
+def short_if(name: str) -> str:
+    for pat, rep in _ABBR:
+        name = re.sub(pat, rep, name)
+    return name
+
+
+def _trim(s: str, n: int) -> str:
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+# ---------------------------------------------------------------------------
+# 形
+
+
+def _cloud(cx: float, cy: float, w: float = 54, h: float = 30) -> str:
+    x0, y0 = cx - w / 2, cy - h / 2
+    return (f'<path d="M{x0 + w * .22:.1f},{y0 + h:.1f} a{h * .32:.1f},{h * .32:.1f} 0 0 1 0,{-h * .6:.1f} '
+            f'a{h * .45:.1f},{h * .45:.1f} 0 0 1 {w * .38:.1f},{-h * .22:.1f} '
+            f'a{h * .4:.1f},{h * .4:.1f} 0 0 1 {w * .34:.1f},{h * .14:.1f} '
+            f'a{h * .32:.1f},{h * .32:.1f} 0 0 1 {w * .05:.1f},{h * .68:.1f} z"/>')
+
+
+def _icon(shape: _D, cx: float, cy: float) -> str:
+    """規約の shapes の 1 項目をアイコンにする (中心 cx, cy)。塗り・線の色は親の g で決める。"""
+    sh = shape.get("shape", "rect")
+    dash = ' stroke-dasharray="4 3"' if shape.get("dashed") else ""
+    parts = []
+    if sh == "circle":
+        parts.append(f'<circle cx="{cx}" cy="{cy}" r="16"{dash}/>')
+    elif sh == "hexagon":
+        pts = " ".join(f"{cx + 20 * math.cos(math.radians(a)):.1f},{cy + 15 * math.sin(math.radians(a)):.1f}"
+                       for a in range(0, 360, 60))
+        parts.append(f'<polygon points="{pts}"{dash}/>')
+    elif sh == "rect-tall":
+        parts.append(f'<rect x="{cx - 12}" y="{cy - 17}" width="24" height="34" rx="2"{dash}/>')
+    elif sh == "rect-small":
+        parts.append(f'<rect x="{cx - 17}" y="{cy - 11}" width="34" height="22" rx="5"{dash}/>')
+    elif sh == "cloud":
+        parts.append(_cloud(cx, cy))
+    elif sh == "house":
+        parts.append(f'<polygon points="{cx - 18},{cy - 2} {cx},{cy - 17} {cx + 18},{cy - 2} {cx + 14},{cy - 2} '
+                     f'{cx + 14},{cy + 15} {cx - 14},{cy + 15} {cx - 14},{cy - 2}"{dash}/>')
+    else:
+        parts.append(f'<rect x="{cx - 22}" y="{cy - 13}" width="44" height="26" rx="3"{dash}/>')
+    mark = shape.get("mark")
+    m = 'class="mk" fill="none"'
+    if mark == "arrows-cross":
+        parts.append(f'<path {m} d="M{cx - 8},{cy - 8} L{cx + 8},{cy + 8} M{cx + 8},{cy - 8} L{cx - 8},{cy + 8}"/>')
+    elif mark == "arrows-parallel":
+        parts.append(f'<path {m} d="M{cx - 13},{cy - 4} L{cx + 13},{cy - 4} M{cx + 9},{cy - 7} L{cx + 13},{cy - 4} '
+                     f'L{cx + 9},{cy - 1} M{cx + 13},{cy + 4} L{cx - 13},{cy + 4} M{cx - 9},{cy + 1} '
+                     f'L{cx - 13},{cy + 4} L{cx - 9},{cy + 7}"/>')
+    elif mark == "brick":
+        parts.append(f'<path {m} d="M{cx - 22},{cy - 4} H{cx + 22} M{cx - 22},{cy + 5} H{cx + 22} '
+                     f'M{cx - 6},{cy - 13} V{cy - 4} M{cx + 8},{cy - 4} V{cy + 5} M{cx - 6},{cy + 5} V{cy + 13}"/>')
+    return "".join(parts)
+
+
+def _shape_key(n: Node, shapes: _D) -> str:
+    if n.kind == "external":
+        return n.type if n.type in shapes else "carrier-network"
+    return n.type if n.type in shapes else "unknown"
+
+
+# ---------------------------------------------------------------------------
+
+
+def _zone_colors(g: SiteGraph, pal: _D) -> dict[str, str]:
+    zones = sorted({n.zone for n in g.nodes.values() if n.zone}, key=natural_key)
+    cat = pal["categorical"]
+    return {z: (cat[i] if i < len(cat) else pal["overflow"]) for i, z in enumerate(zones)}
+
+
+def _width(notation: _D, mbps: int | None) -> float:
+    w = notation["line-width"][0]["width"]
+    for row in notation["line-width"]:
+        if mbps is not None and mbps >= row["min-mbps"]:
+            w = row["width"]
+    return float(w)
+
+
+def _bw_text(mbps: int | None) -> str:
+    if mbps is None:
+        return ""
+    return f"{mbps // 1000}G" if mbps >= 1000 and mbps % 1000 == 0 else f"{mbps}M"
+
+
+def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, Any] | None = None,
+               title: str = "") -> str:
+    overlay = overlay or {}
+    pal = notation["palettes"]
+    neutral = pal["neutral"]
+    shapes = notation["shapes"]
+    links_n = notation["links"]
+    marks = notation.get("status-marks") or {}
+    zcol = _zone_colors(g, pal)
+    name_max = int((notation.get("text") or {}).get("name-max", 24))
+    used: dict[str, set] = {"shape": set(), "link": set(), "zone": set(), "status": set(), "width": set()}
+
+    out: list[str] = []
+    # 段の名前 (左)
+    for t, y in pl.rows:
+        out.append(f'<text class="tier" x="{pl.origin_x + 12:.1f}" y="{y + 4:.1f}">{_e(g.tier_names.get(t, t))}</text>')
+        out.append(f'<line class="tierline" x1="{pl.origin_x + 12:.1f}" y1="{y + NODE_H / 2 + 14:.1f}" x2="{pl.origin_x + pl.width - 20:.1f}" '
+                   f'y2="{y + NODE_H / 2 + 14:.1f}"/>')
+    if pl.band_box:
+        x, y, w, h = pl.band_box
+        bname = g.band_names.get(g.bands[0], "") if g.bands else ""
+        out.append(f'<rect class="band" x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}"/>'
+                   f'<text class="tier" x="{x + 8:.1f}" y="{y + 16:.1f}">{_e(bname)}</text>')
+
+    # 線
+    for i, lk in enumerate(g.links):
+        pts = pl.routes.get(i)
+        if not pts:
+            continue
+        kind = lk.kind if lk.kind in links_n else "physical"
+        spec = links_n[kind]
+        used["link"].add(kind)
+        w = float(spec.get("width-fixed") or _width(notation, lk.mbps))
+        if not spec.get("width-fixed"):
+            used["width"].add(w)
+        color = spec.get("color") or neutral["line"]
+        d = (f"M{pts[0][0]:.1f},{pts[0][1]:.1f} " + " ".join(f"L{x:.1f},{y:.1f}" for x, y in pts[1:])) \
+            if len(pts) == 2 else (f"M{pts[0][0]:.1f},{pts[0][1]:.1f} Q{pts[1][0]:.1f},{pts[1][1]:.1f} "
+                                   f"{pts[2][0]:.1f},{pts[2][1]:.1f}")
+        pat = spec.get("pattern", "solid")
+        dash = {"dashed": "6 4", "dotted": "1.5 3", "double-dashed": "8 5"}.get(pat, "")
+        da = f' stroke-dasharray="{dash}"' if dash else ""
+        lid = pl.link_ids.get(i, "")
+        tip = f"{lid} {lk.id}: {lk.a} {lk.a_if} — {lk.b} {lk.b_if}".strip()
+        if lk.members > 1:
+            tip += f" (LAG ×{lk.members}: {', '.join(lk.source)})"
+        if lk.mbps:
+            tip += f" {_bw_text(lk.mbps)}"
+        seg = [f'<g class="link" data-link="{_e(lk.id)}" data-kind="{kind}"><title>{_e(tip)}</title>']
+        if pat.startswith("double"):
+            seg.append(f'<path d="{d}" fill="none" stroke="{color}" stroke-width="{w + 4:.1f}"{da}/>'
+                       f'<path d="{d}" fill="none" stroke="#FFFFFF" stroke-width="{max(1.5, w):.1f}"/>')
+        else:
+            seg.append(f'<path d="{d}" fill="none" stroke="{color}" stroke-width="{w:.1f}"{da}/>')
+        mx, my = _mid(pts)
+        if kind == "lag":
+            ang = math.degrees(math.atan2(pts[-1][1] - pts[0][1], pts[-1][0] - pts[0][0]))
+            seg.append(f'<ellipse cx="{mx:.1f}" cy="{my:.1f}" rx="5" ry="13" fill="none" stroke="{color}" '
+                       f'transform="rotate({ang:.1f} {mx:.1f} {my:.1f})"/>'
+                       f'<text class="ll" x="{mx + 10:.1f}" y="{my - 6:.1f}">×{lk.members}</text>')
+        unk = (notation.get("line-width-unknown-label") or "?") if lk.mbps is None and kind != "management" else ""
+        seg.append(f'<text class="lid" x="{mx + 8:.1f}" y="{my + 12:.1f}">{_e(lid)}{_e(unk)}</text>')
+        # 両端のインタフェース名
+        for (x0, y0), (x1, y1), name in ((pts[0], pts[1], lk.a_if), (pts[-1], pts[-2], lk.b_if)):
+            if name:
+                L = max(1.0, ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5)
+                tx, ty = x0 + (x1 - x0) * 16 / L, y0 + (y1 - y0) * 16 / L
+                seg.append(f'<text class="if" x="{tx + 3:.1f}" y="{ty + 4:.1f}">{_e(short_if(name))}</text>')
+        seg.append("</g>")
+        out.append("".join(seg))
+
+    # 機器
+    for nid in sorted(g.nodes, key=natural_key):
+        n = g.nodes[nid]
+        if nid not in pl.pos:
+            continue
+        x, y = pl.pos[nid]
+        sk = _shape_key(n, shapes)
+        used["shape"].add(sk)
+        spec = shapes.get(sk) or {}
+        col = zcol.get(n.zone)
+        if col:
+            used["zone"].add(n.zone)
+        stroke = col or neutral["frame"]
+        fill = neutral["fill"]
+        st = overlay.get(nid) or {}
+        stats = [s for s in STATUS_ORDER if s in (st.get("status") or [])]
+        if n.guessed and "guessed" not in stats:
+            stats.append("guessed")
+        used["status"].update(stats)
+        attrs = (f'data-host="{_e(nid)}"' if n.kind == "device" else
+                 f'data-agg="{_e(nid)}"' if n.kind == "aggregate" else f'data-external="{_e(nid)}"')
+        tip = [f"{nid}" + (f" ({n.name})" if n.name and n.name != nid else "")]
+        if n.type:
+            tip.append(f"種類: {n.type}" + (f" / role: {n.role}" if n.role else ""))
+        if n.tier:
+            tip.append(f"段: {g.tier_names.get(n.tier, n.tier)}" + (" (推測)" if n.guessed else ""))
+        if n.zone:
+            tip.append(f"ゾーン: {n.zone}")
+        if n.floor:
+            tip.append(f"場所: {' '.join(v for v in (n.site, n.building, n.floor) if v)}")
+        if n.members:
+            tip.append("まとめ: " + ", ".join(n.members))
+        if st.get("note"):
+            tip.append(str(st["note"]))
+        cy = y + ICON_CY
+        icon = ""
+        if n.kind == "aggregate" or spec.get("stacked"):
+            icon += f'<g transform="translate(5,-5)" opacity="0.6">{_icon(spec, x, cy)}</g>'
+        icon += _icon(spec, x, cy)
+        if n.l3:
+            icon += f'<text class="l3" x="{x + 24:.1f}" y="{cy + 16:.1f}">L3</text>'
+            used["shape"].add("l3")
+        frame = ""
+        if stats:
+            fm = marks.get(stats[0]) or {}
+            fx, fy, fw, fh = x - NODE_W / 2 + 6, y - NODE_H / 2 - 4, NODE_W - 12, NODE_H + 6
+            kind = fm.get("frame", "solid")
+            fda = {"dashed": ' stroke-dasharray="6 3"', "dotted": ' stroke-dasharray="1.5 3"'}.get(kind, "")
+            sw = 2.5 if kind == "solid-bold" else 1.2
+            frame = f'<rect class="frame" x="{fx:.1f}" y="{fy:.1f}" width="{fw:.1f}" height="{fh:.1f}" rx="6" stroke-width="{sw}"{fda}/>'
+            if kind == "double":
+                frame += f'<rect class="frame" x="{fx - 4:.1f}" y="{fy - 4:.1f}" width="{fw + 8:.1f}" height="{fh + 8:.1f}" rx="8"/>'
+            for k, s in enumerate(stats):
+                bx = fx + fw - 8 - k * 17
+                frame += (f'<circle class="badge" cx="{bx:.1f}" cy="{fy:.1f}" r="7.5"/>'
+                          f'<text class="bt" x="{bx:.1f}" y="{fy + 4:.1f}">{_e((marks.get(s) or {}).get("badge", "?"))}</text>')
+        label1 = pl.short_ids.get(nid, nid) if n.kind == "device" else _trim(n.name, name_max)
+        if n.kind == "device" and label1 != nid:
+            label1 = f"{label1} {_trim(nid, name_max)}"     # 短い ID に置き換えたときは ID も並べる
+            label2 = _trim(n.name, name_max) if n.name else ""
+        else:
+            label2 = _trim(n.name, name_max) if n.kind == "device" and n.name and n.name != label1 else ""
+        out.append(f'<g class="node" {attrs}><title>{_e(chr(10).join(tip))}</title>{frame}'
+                   f'<g class="icon" stroke="{stroke}" fill="{fill}" stroke-width="1.8">{icon}</g>'
+                   f'<text class="nl" x="{x:.1f}" y="{y + 19:.1f}">{_e(label1)}</text>'
+                   + (f'<text class="ns" x="{x:.1f}" y="{y + 32:.1f}">{_e(label2)}</text>' if label2 else "")
+                   + "</g>")
+
+    legend, lh = _legend(notation, used, zcol, pl.width)
+    width = max(pl.width, 560)
+    height = pl.height + lh + 20
+    style = (f"text{{font-family:{(notation.get('text') or {}).get('font', 'sans-serif')},'Noto Sans JP',sans-serif;"
+             f"font-size:{FONT}px;fill:{neutral['text']}}}"
+             f".tier{{fill:#666;font-weight:bold}}.tierline{{stroke:#e5e5e5;stroke-width:1}}"
+             f".band{{fill:#f4f4f4;stroke:#ccc}}.mk{{stroke-width:1.4}}"
+             f".nl,.ns,.bt,.lg-c{{text-anchor:middle}}.nl{{font-weight:bold}}.ns{{fill:#555}}"
+             f".if,.lid,.ll{{fill:#444}}.lid{{fill:#888}}.l3{{font-size:{FONT - 1}px;font-weight:bold;fill:#333;stroke:none}}"
+             f".frame{{fill:none;stroke:{neutral['text']}}}.badge{{fill:#fff;stroke:{neutral['text']};stroke-width:1.2}}"
+             f".bt{{font-weight:bold}}.node{{cursor:pointer}}")
+    head = (f'<svg xmlns="http://www.w3.org/2000/svg" class="d2v-diagram" viewBox="{pl.origin_x:.0f} 0 {width:.0f} {height:.0f}" '
+            f'width="{width:.0f}" height="{height:.0f}" data-notation-version="{_e(notation.get("version", ""))}" '
+            f'role="img" aria-label="{_e(title or "構成図")}"><style>{style}</style>'
+            f'<rect x="{pl.origin_x:.0f}" width="{width:.0f}" height="{height:.0f}" fill="#FFFFFF"/>')
+    if title:
+        head += f'<text x="{pl.origin_x + 12:.0f}" y="22" style="font-size:{FONT + 3}px;font-weight:bold">{_e(title)}</text>'
+    return head + "".join(out) + f'<g transform="translate({pl.origin_x:.0f},{pl.height + 10:.1f})">{legend}</g></svg>'
+
+
+def _mid(pts: list[tuple[float, float]]) -> tuple[float, float]:
+    if len(pts) == 3:   # 2 次ベジェの t=0.5
+        return ((pts[0][0] + 2 * pts[1][0] + pts[2][0]) / 4, (pts[0][1] + 2 * pts[1][1] + pts[2][1]) / 4)
+    return ((pts[0][0] + pts[-1][0]) / 2, (pts[0][1] + pts[-1][1]) / 2)
+
+
+_SHAPE_NAMES = {"router": "ルータ", "switch": "スイッチ", "firewall": "ファイアウォール", "load-balancer": "ロードバランサ",
+                "server": "サーバー", "host": "端末", "unknown": "種類なし", "carrier-network": "キャリアの網",
+                "internet": "インターネット", "site": "拠点", "l3": "L3 スイッチ (印)"}
+_LINK_NAMES = {"physical": "物理", "lag": "LAG", "wan-primary": "回線 (主)", "wan-backup": "回線 (予備)",
+               "tunnel": "トンネル", "management": "管理"}
+_STATUS_NAMES = {"fail": "FAIL", "warn": "WARN", "guessed": "推測", "added": "追加", "removed": "削除",
+                 "drift": "ずれ", "unsupported": "部品なし"}
+
+
+def _legend(notation: _D, used: dict[str, set], zcol: dict[str, str], width: float) -> tuple[str, float]:
+    """図で使った表現だけの凡例と、その高さ。"""
+    shapes, links_n, marks = notation["shapes"], notation["links"], notation.get("status-marks") or {}
+    items: list[str] = []
+    col_w, x, y, row = 150, 12, 18, 0
+    cells: list[tuple[str, str]] = []
+    for k in [s for s in shapes if s in used["shape"]] + (["l3"] if "l3" in used["shape"] else []):
+        if k == "l3":
+            g = '<text class="l3" x="0" y="4">L3</text>'
+        else:
+            g = f'<g stroke="#666" fill="#fff" stroke-width="1.5" transform="scale(0.55)">{_icon(shapes[k], 0, 0)}</g>'
+        cells.append((g, _SHAPE_NAMES.get(k, k)))
+    for k in [k for k in links_n if k in used["link"]]:
+        spec = links_n[k]
+        pat = spec.get("pattern", "solid")
+        dash = {"dashed": "6 4", "dotted": "1.5 3", "double-dashed": "8 5"}.get(pat, "")
+        da = f' stroke-dasharray="{dash}"' if dash else ""
+        color = spec.get("color") or notation["palettes"]["neutral"]["line"]
+        if pat.startswith("double"):
+            g = (f'<path d="M-16,0 H16" stroke="{color}" stroke-width="5"{da}/>'
+                 f'<path d="M-16,0 H16" stroke="#fff" stroke-width="1.5"/>')
+        else:
+            g = f'<path d="M-16,0 H16" stroke="{color}" stroke-width="1.5"{da}/>'
+        cells.append((g, _LINK_NAMES.get(k, k)))
+    for w in sorted(used["width"]):
+        lo = [r for r in notation["line-width"] if float(r["width"]) == w]
+        lab = f"{_bw_text(lo[0]['min-mbps']) or '0'} 以上" if lo and lo[0]["min-mbps"] else "1G 未満・不明"
+        cells.append((f'<path d="M-16,0 H16" stroke="#333" stroke-width="{w}"/>', f"帯域 {lab}"))
+    for z in sorted(used["zone"], key=natural_key):
+        cells.append((f'<rect x="-10" y="-7" width="20" height="14" fill="#fff" stroke="{zcol[z]}" stroke-width="2"/>',
+                      f"ゾーン {z}"))
+    for s in [s for s in STATUS_ORDER if s in used["status"]]:
+        cells.append((f'<circle r="7.5" fill="#fff" stroke="#000"/><text class="bt" y="4">{_e(marks.get(s, {}).get("badge", "?"))}</text>',
+                      _STATUS_NAMES.get(s, s)))
+    per_row = max(1, int((max(width, 560) - 24) // col_w))
+    for i, (g, lab) in enumerate(cells):
+        cx, cy = x + (i % per_row) * col_w + 20, y + 14 + (i // per_row) * 26
+        items.append(f'<g transform="translate({cx},{cy})">{g}</g><text x="{cx + 24}" y="{cy + 4}">{_e(lab)}</text>')
+    rows = (len(cells) + per_row - 1) // per_row
+    h = y + 14 + rows * 26 + 8
+    ver = (notation.get("legend") or {}).get("show-version", True)
+    head = f'<text x="{x}" y="{y}" style="font-weight:bold">凡例' + (
+        f' (表記の規約 v{_e(notation.get("version", ""))})' if ver else "") + "</text>"
+    return head + "".join(items), h
