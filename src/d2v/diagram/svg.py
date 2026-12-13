@@ -353,7 +353,7 @@ _STATUS_NAMES = {"fail": "FAIL", "warn": "WARN", "guessed": "推測", "added": "
 
 
 def _legend(notation: _D, used: dict[str, set], zcol: dict[str, str], width: float,
-            layer: tuple[str, str, str] | None = None) -> tuple[str, float]:
+            layer: tuple[str, str, str] | None = None, regions: dict[str, str] | None = None) -> tuple[str, float]:
     """図で使った表現だけの凡例と、その高さ。"""
     shapes, links_n, marks = notation["shapes"], notation["links"], notation.get("status-marks") or {}
     items: list[str] = []
@@ -384,6 +384,9 @@ def _legend(notation: _D, used: dict[str, set], zcol: dict[str, str], width: flo
     for z in sorted(used["zone"], key=natural_key):
         cells.append((f'<rect x="-10" y="-7" width="20" height="14" fill="#fff" stroke="{zcol[z]}" stroke-width="2"/>',
                       f"ゾーン {z}"))
+    for rname, rc in (regions or {}).items():
+        cells.append((f'<rect x="-10" y="-7" width="20" height="14" rx="3" fill="#fff" stroke="{rc}" stroke-width="2"/>',
+                      f"地域 {rname}"))
     if layer:
         name, col, off = layer
         base, _, sub = name.partition(":")

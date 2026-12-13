@@ -264,3 +264,31 @@ def test_floors_layers_and_stubs():
     one = render(m, notation=NOTATION, site="HQ", view="floor", building="A", floor="1F")
     stub = next(n for n in one.graph.nodes.values() if n.type == "floor-stub")
     assert stub.name == "→ 3F" and 'data-floor="A|3F"' in one.svg and "ほかのフロアへ" in one.svg
+
+
+def test_wide_area():
+    from d2v.diagram import wide_graph, wide_sites
+    m = _m("sample_enterprise_sites.yaml")
+    assert wide_sites(m) == ["HQ", "DC1", "OSAKA", "YOKOHAMA", "KOBE"]
+    w = wide_graph(m, NOTATION)
+    assert w["networks"] == ["ipvpn-a", "internet"]                 # 拠点の多い網から
+    assert [d["id"] for d in w["direct"]] == ["p2p-hq-dc"]
+    assert w["regions"] == {"kanto": "関東 (東日本)", "kansai": "関西 (西日本)"}
+    d = render(m, notation=NOTATION, view="wide", overlay={"osaka-rt-01": {"status": ["warn"]}})
+    assert 'data-site="OSAKA"' in d.svg and 'data-links="vpn-osaka"' in d.svg and "地域 関東 (東日本)" in d.svg
+    assert d.metrics == {"nodes": 5, "links": 10, "networks": 2}
+    import re
+    osaka = re.search(r'data-site="OSAKA">.*?<text class="nl"', d.svg).group(0)
+    assert 'class="badge"' in osaka                                   # 機器の状態を拠点に重ねる
+    assert wide_sites({"network-model": {"sites": {"site": [{"site-id": "A"}]}}}) == []   # 1 拠点では描かない
+
+
+def test_wide_area_synthetic_300():
+    """合成の 300 拠点: 同じ地域の同じ型・同じ回線の拠点をまとめ、図のノードを抑える。同じ引数なら同じ図。"""
+    from d2v.diagram.synth import enterprise
+    m = enterprise(300)
+    assert len(m["network-model"]["sites"]["site"]) == 300
+    d = render(m, notation=NOTATION, view="wide")
+    assert d.metrics["nodes"] < 40 and d.metrics["networks"] == 2
+    assert "小規模拠点 ×" in d.svg and "data-sites=" in d.svg
+    assert render(enterprise(300), notation=NOTATION, view="wide").svg == d.svg

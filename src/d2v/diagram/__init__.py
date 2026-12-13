@@ -21,13 +21,14 @@ import yaml
 
 from d2v.diagram.layers import LAYERS, LayerInfo, annotate, vrf_names
 from d2v.diagram.floors import floor_buildings, render_floors
+from d2v.diagram.wide import render_wide, wide_graph, wide_sites
 from d2v.diagram.layout import Placement, layout
 from d2v.diagram.metrics import measure, stability
 from d2v.diagram.semantics import NO_FLOOR, NO_SITE, NO_ZONE, SiteGraph, device_sites, floor_of, restrict_floor, build, neighborhood, restrict, site_ids, zone_overview, zones
 from d2v.diagram.svg import render_svg
 
 __all__ = ["Diagram", "load_notation", "render", "views", "site_ids", "stability", "build", "layout", "measure",
-           "NO_ZONE", "NO_SITE", "LAYERS", "has_layer", "device_sites", "vrf_names", "layers_of", "floor_views", "NO_FLOOR"]
+           "NO_ZONE", "NO_SITE", "LAYERS", "has_layer", "device_sites", "vrf_names", "layers_of", "floor_views", "NO_FLOOR", "wide_sites", "wide_graph"]
 
 REQUIRED = ("version", "tiers", "shapes", "palettes", "links", "line-width")
 
@@ -73,7 +74,13 @@ def render(model: dict, *, notation: dict, site: str | None = None, overlay: dic
     """拠点の図を描く。site を省くとモデルの機器すべて。view="zones" はゾーンの概要、view="zone" は 1 つのゾーン、
     view="device" は機器 device と直につながる相手 (段 3。端末はまとめない)。
     layer (l2・l3・routing) を付けると、同じ配置の上にそのレイヤーを重ねる (layers.py)。
-    view="floors" はフロアの 2.5D (floors.py。位置は保存しない)、view="floor" は building・floor の 1 フロアの 2D。"""
+    view="floors" はフロアの 2.5D (floors.py。位置は保存しない)、view="floor" は building・floor の 1 フロアの 2D。
+    view="wide" は広域の図 (段 1。拠点と回線。wide.py)。"""
+    if view == "wide":             # 広域 (段 1。wide.py)。拠点の図の意味付けは使わない
+        svg, warn, wg = render_wide(model, notation, overlay=overlay, title=title or "")
+        return Diagram(svg=svg, positions={}, metrics={"nodes": len(wg["nodes"]), "links": len(wg["drops"]) + len(wg["direct"]),
+                                                      "networks": len(wg["networks"])},
+                       warnings=warn, notation_version=str(notation.get("version", "")), graph=None)
     g = build(model, notation, site=site, aggregate=aggregate and view != "device")
     if view == "floors":
         li = annotate(model, g, layer) if layer else None

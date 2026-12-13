@@ -23,6 +23,7 @@ approved_versions:
 #   - 長い段は同じ段の中で折り返す (layout.max-per-row)
 #   - 状態に changed (変更で設定が変わる機器) を足す
 #   - レイヤーの重ね (layers。VRF ごとの図を含む)
+#   - 広域の図 (views.wide-area の bus・aggregate-over。段階 5)
 
 # ---------------------------------------------------------------------------
 # 原則: 一つの表現の手段には一つの意味だけを割り当てる
@@ -254,6 +255,10 @@ views:
     color: region
     label: [name, circuit-bandwidth]
     layout: metro             # 線を 0・45・90 度にそろえる
+    # v0.2 (段階 5): キャリアの網は横の線路 (バス)、拠点は地域の枠に入れて線路の上下に並べ、縦の線で網へ下ろす。
+    # つながる所に点 (点の無い交わりはつながっていない)。拠点どうしの直の回線は弧
+    bus: true
+    aggregate-over: 6         # 同じ地域で、同じ拠点の型・同じ回線の組み合わせの拠点がこれを超えたら ×N にまとめる
   site:
     level: 2
     node: device
