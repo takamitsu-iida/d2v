@@ -500,3 +500,31 @@ def zone_overview(g: SiteGraph) -> SiteGraph:
     return SiteGraph(nodes=nodes, links=sorted(agg.values(), key=lambda x: natural_key(x.id)), pairs=[],
                      tiers=g.tiers, tier_names=g.tier_names, bands=g.bands, band_names=g.band_names,
                      warnings=list(g.warnings))
+
+
+# ---------------------------------------------------------------------------
+# 機器の周りの図 (段 3): 1 台と、直につながる相手。組の相手も入れる
+
+def neighborhood(g: SiteGraph, nid: str) -> SiteGraph:
+    """nid の機器と、直につながる相手 (まとめた端末・外の網を含む)。組の相手も、つながっていなくても入れる。"""
+    if nid not in g.nodes:
+        hit = [k for k, n in g.nodes.items() if nid in (n.members or [])]
+        if not hit:
+            raise KeyError(f"図に機器 {nid} がありません")
+        nid = hit[0]
+    keep = {nid}
+    for lk in g.links:
+        if nid in (lk.a, lk.b):
+            keep |= {lk.a, lk.b}
+    for a, b in g.pairs:
+        if nid in (a, b):
+            keep |= {a, b}
+    nodes = {k: g.nodes[k] for k in keep}
+    links = [lk for lk in g.links if lk.a in keep and lk.b in keep and nid in (lk.a, lk.b)]
+    # 組の 2 台の間の線は残す (冗長の様子が分かるように)
+    links += [lk for lk in g.links if lk not in links and {lk.a, lk.b} <= keep and
+              any({lk.a, lk.b} == {a, b} for a, b in g.pairs)]
+    pairs = [(a, b) for a, b in g.pairs if a in keep and b in keep]
+    return SiteGraph(nodes=nodes, links=sorted(links, key=lambda x: natural_key(x.id)), pairs=pairs,
+                     tiers=g.tiers, tier_names=g.tier_names, bands=g.bands, band_names=g.band_names,
+                     warnings=[])

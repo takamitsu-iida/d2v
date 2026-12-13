@@ -21,6 +21,7 @@ approved_versions:
 #   - 段を飛ばす線は間の段の機器の間を通す (links-routing)
 #   - 凡例は左下 (図の幅に合わせて折り返す)
 #   - 長い段は同じ段の中で折り返す (layout.max-per-row)
+#   - 状態に changed (変更で設定が変わる機器) を足す
 
 # ---------------------------------------------------------------------------
 # 原則: 一つの表現の手段には一つの意味だけを割り当てる
@@ -178,6 +179,7 @@ status-marks:
   guessed: {frame: dotted,    badge: "?", note: 段・組・種類を推測した}
   added:   {frame: solid-bold, badge: "+", note: 変更で足す}
   removed: {frame: dashed,    badge: "−", strike: true, note: 変更で外す}
+  changed: {frame: solid-bold, badge: "Δ", note: 変更で設定が変わる (v0.2)}
   drift:   {frame: solid-bold, badge: "≠", note: 点検でモデルと違う}
   unsupported: {frame: dotted, badge: "⊘", note: model-unsupported (部品の無い設定)}
 

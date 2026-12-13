@@ -173,3 +173,13 @@ def test_split_by_zone():
     assert all(n.zone == "dc-fabric" for n in z.graph.nodes.values() if n.kind == "device")
     # 小さな図は分けない
     assert [v["view"] for v in views(_m("sample_topology_medium.yaml"), notation=NOTATION)] == ["site"]
+
+
+def test_device_view():
+    m = _m("sample_enterprise_sites.yaml")
+    d = render(m, notation=NOTATION, site="HQ", view="device", device="hq-core-01",
+               overlay={"hq-core-01": {"status": ["changed"], "note": "変更"}})
+    ids = set(d.graph.nodes)
+    assert "hq-core-01" in ids and "hq-core-02" in ids          # 組の相手
+    assert all("hq-core-01" in (lk.a, lk.b) or {lk.a, lk.b} == {"hq-core-01", "hq-core-02"} for lk in d.graph.links)
+    assert "Δ" in d.svg

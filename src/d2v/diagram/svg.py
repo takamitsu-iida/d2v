@@ -18,7 +18,7 @@ from d2v.diagram.layout import ICON_CY, NODE_H, NODE_W, Placement
 from d2v.diagram.semantics import Node, SiteGraph, natural_key
 
 _D = dict[str, Any]
-STATUS_ORDER = ["fail", "warn", "unsupported", "drift", "added", "removed", "guessed"]
+STATUS_ORDER = ["fail", "warn", "unsupported", "drift", "added", "removed", "changed", "guessed"]
 FONT = 11          # 8 pt を下回らない (規約の text.min-size-pt)
 
 
@@ -298,7 +298,7 @@ _SHAPE_NAMES = {"router": "ルータ", "switch": "スイッチ", "firewall": "�
 _LINK_NAMES = {"physical": "物理", "lag": "LAG", "wan-primary": "回線 (主)", "wan-backup": "回線 (予備)",
                "tunnel": "トンネル", "management": "管理"}
 _STATUS_NAMES = {"fail": "FAIL", "warn": "WARN", "guessed": "推測", "added": "追加", "removed": "削除",
-                 "drift": "ずれ", "unsupported": "部品なし"}
+                 "drift": "ずれ", "unsupported": "部品なし", "changed": "変更"}
 
 
 def _legend(notation: _D, used: dict[str, set], zcol: dict[str, str], width: float) -> tuple[str, float]:

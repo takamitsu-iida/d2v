@@ -21,7 +21,7 @@ import yaml
 
 from d2v.diagram.layout import Placement, layout
 from d2v.diagram.metrics import measure, stability
-from d2v.diagram.semantics import NO_ZONE, SiteGraph, build, restrict, site_ids, zone_overview, zones
+from d2v.diagram.semantics import NO_ZONE, SiteGraph, build, neighborhood, restrict, site_ids, zone_overview, zones
 from d2v.diagram.svg import render_svg
 
 __all__ = ["Diagram", "load_notation", "render", "views", "site_ids", "stability", "build", "layout", "measure",
@@ -65,10 +65,13 @@ def views(model: dict, *, notation: dict, site: str | None = None, aggregate: bo
 
 def render(model: dict, *, notation: dict, site: str | None = None, overlay: dict | None = None,
            positions: dict | None = None, aggregate: bool = True, title: str | None = None,
-           view: str = "site", zone: str | None = None) -> Diagram:
-    """拠点の図を描く。site を省くとモデルの機器すべて。view="zones" はゾーンの概要、view="zone" は 1 つのゾーン。"""
-    g = build(model, notation, site=site, aggregate=aggregate)
-    if view == "zones":
+           view: str = "site", zone: str | None = None, device: str | None = None) -> Diagram:
+    """拠点の図を描く。site を省くとモデルの機器すべて。view="zones" はゾーンの概要、view="zone" は 1 つのゾーン、
+    view="device" は機器 device と直につながる相手 (段 3。端末はまとめない)。"""
+    g = build(model, notation, site=site, aggregate=aggregate and view != "device")
+    if view == "device":
+        g = neighborhood(g, device or "")
+    elif view == "zones":
         g = zone_overview(g)
     elif view == "zone":
         g = restrict(g, zone or NO_ZONE)
