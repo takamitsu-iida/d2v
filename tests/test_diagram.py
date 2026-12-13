@@ -278,7 +278,7 @@ def test_wide_area():
     assert 'data-site="OSAKA"' in d.svg and 'data-links="vpn-osaka"' in d.svg and "地域 関東 (東日本)" in d.svg
     assert d.metrics == {"nodes": 5, "links": 10, "networks": 2}
     import re
-    osaka = re.search(r'data-site="OSAKA">.*?<text class="nl"', d.svg).group(0)
+    osaka = re.search(r'data-site="OSAKA"[^>]*>.*?<text class="nl"', d.svg).group(0)
     assert 'class="badge"' in osaka                                   # 機器の状態を拠点に重ねる
     assert wide_sites({"network-model": {"sites": {"site": [{"site-id": "A"}]}}}) == []   # 1 拠点では描かない
 
@@ -292,3 +292,22 @@ def test_wide_area_synthetic_300():
     assert d.metrics["nodes"] < 40 and d.metrics["networks"] == 2
     assert "小規模拠点 ×" in d.svg and "data-sites=" in d.svg
     assert render(enterprise(300), notation=NOTATION, view="wide").svg == d.svg
+
+
+def test_concept():
+    """構想の図 (段 0): 拠点の型ごと。標準のつなぎ方と、型と違う拠点。"""
+    from d2v.diagram import concept_graph, has_concept
+    from d2v.diagram.synth import enterprise
+    m = _m("sample_enterprise_sites.yaml")
+    assert has_concept(m)
+    cg = concept_graph(m)
+    small = cg["types"]["branch-small"]
+    assert small["sites"] == ["YOKOHAMA", "KOBE"] and small["off"] == [] and small["routers"] == 1
+    assert [(lk["network"], lk["role"], lk["services"]) for lk in small["links"]] == [
+        ("ipvpn-a", "primary", ["ip-vpn"]), ("internet", "backup", ["mobile", "internet"])]   # 予備のサービスの違いは型の違いにしない
+    assert cg["direct"][0]["a"] == "datacenter" and cg["direct"][0]["b"] == "headquarters"
+    d = render(m, notation=NOTATION, view="concept")
+    assert 'data-site-type="branch-small"' in d.svg and 'data-sites="YOKOHAMA,KOBE"' in d.svg and "拠点の型 (×拠点の数)" in d.svg
+    s = render(enterprise(300), notation=NOTATION, view="concept")
+    assert s.metrics["types"] == 4 and s.metrics["off_type"] == 2 and "型と違う拠点 2" in s.svg
+    assert any("S0194, S0291" in w for w in s.warnings)

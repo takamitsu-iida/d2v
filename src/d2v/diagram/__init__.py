@@ -21,6 +21,7 @@ import yaml
 
 from d2v.diagram.layers import LAYERS, LayerInfo, annotate, vrf_names
 from d2v.diagram.floors import floor_buildings, render_floors
+from d2v.diagram.concept import concept_graph, render_concept
 from d2v.diagram.wide import render_wide, wide_graph, wide_sites
 from d2v.diagram.layout import Placement, layout
 from d2v.diagram.metrics import measure, stability
@@ -28,7 +29,7 @@ from d2v.diagram.semantics import NO_FLOOR, NO_SITE, NO_ZONE, SiteGraph, device_
 from d2v.diagram.svg import render_svg
 
 __all__ = ["Diagram", "load_notation", "render", "views", "site_ids", "stability", "build", "layout", "measure",
-           "NO_ZONE", "NO_SITE", "LAYERS", "has_layer", "device_sites", "vrf_names", "layers_of", "floor_views", "NO_FLOOR", "wide_sites", "wide_graph"]
+           "NO_ZONE", "NO_SITE", "LAYERS", "has_layer", "device_sites", "vrf_names", "layers_of", "floor_views", "NO_FLOOR", "wide_sites", "wide_graph", "concept_graph", "has_concept"]
 
 REQUIRED = ("version", "tiers", "shapes", "palettes", "links", "line-width")
 
@@ -76,6 +77,11 @@ def render(model: dict, *, notation: dict, site: str | None = None, overlay: dic
     layer (l2・l3・routing) を付けると、同じ配置の上にそのレイヤーを重ねる (layers.py)。
     view="floors" はフロアの 2.5D (floors.py。位置は保存しない)、view="floor" は building・floor の 1 フロアの 2D。
     view="wide" は広域の図 (段 1。拠点と回線。wide.py)。"""
+    if view == "concept":          # 構想 (段 0。concept.py)。拠点の型ごと
+        svg, warn, cg = render_concept(model, notation, title=title or "")
+        return Diagram(svg=svg, positions={}, metrics={"types": len(cg["types"]), "networks": len(cg["networks"]),
+                                                      "off_type": sum(len(t["off"]) for t in cg["types"].values())},
+                       warnings=warn, notation_version=str(notation.get("version", "")), graph=None)
     if view == "wide":             # 広域 (段 1。wide.py)。拠点の図の意味付けは使わない
         svg, warn, wg = render_wide(model, notation, overlay=overlay, title=title or "")
         return Diagram(svg=svg, positions={}, metrics={"nodes": len(wg["nodes"]), "links": len(wg["drops"]) + len(wg["direct"]),
@@ -137,3 +143,10 @@ def floor_views(model: dict, *, notation: dict, site: str | None = None) -> list
             seen.add((b, f))
             out.append({"view": "floor", "key": f"{base}.floor.{b}.{f}", "building": b, "floor": f})
     return out
+
+
+def has_concept(model: dict) -> bool:
+    """構想の図を描けるか: 拠点の型があり、拠点が 2 つ以上あるとき。"""
+    from d2v.diagram.semantics import _nm
+    sd = (_nm(model).get("sites") or {})
+    return bool(sd.get("site-type")) and len([s for s in sd.get("site") or [] if s.get("site-id")]) >= 2

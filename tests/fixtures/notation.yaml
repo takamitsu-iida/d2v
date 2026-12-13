@@ -24,6 +24,7 @@ approved_versions:
 #   - 状態に changed (変更で設定が変わる機器) を足す
 #   - レイヤーの重ね (layers。VRF ごとの図を含む)
 #   - 広域の図 (views.wide-area の bus・aggregate-over。段階 5)
+#   - 構想の図 (views.concept の standard・off-type。段階 5)
 
 # ---------------------------------------------------------------------------
 # 原則: 一つの表現の手段には一つの意味だけを割り当てる
@@ -249,6 +250,11 @@ views:
     color: site-type
     label: [name, count]
     layout: template
+    # v0.2 (段階 5): 網 (雲) を真ん中の段に、拠点どうしの直の回線を持つ型を上の段に、ほかの型を下の段に。
+    # 型の標準のつなぎ方 = その型の拠点で最も多い (ルータの台数, 回線の網と role の組み合わせ)。回線のサービスの違い
+    # (予備がインターネットかモバイルか) は型の違いにしない。標準と違う拠点は「型と違う拠点 N」と WARN の印
+    standard: most-common
+    off-type: {status: warn}
   wide-area:
     level: 1
     node: site

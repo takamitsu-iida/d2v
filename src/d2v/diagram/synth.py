@@ -6,7 +6,7 @@
 - 拠点の型: 本社 1・データセンター 2・大規模拠点 (n の 4%)・小規模拠点 (残り)
 - 回線: 本社と DC は IP-VPN とインターネット、本社と DC1・DC1 と DC2 は広域イーサネットの直結。
   大規模拠点は IP-VPN (主) とインターネット (予備) を別のルータに。小規模拠点は IP-VPN (主) と、
-  5 つに 1 つはモバイル、ほかはインターネットの予備を 1 台のルータに
+  5 つに 1 つはモバイル、ほかはインターネットの予備を 1 台のルータに (番号が 97 の倍数の拠点は予備が無い: 型と違う拠点)
 - 機器: 拠点ごとにルータ (1〜2 台) とスイッチ 1 台 (本社・DC はコア 2 台)。物理の接続つき
 """
 
@@ -80,6 +80,8 @@ def enterprise(n_sites: int = 300) -> dict[str, Any]:
             dev(f"{k}-sw-01", "switch", "access", sid)
             conn(f"{k}-rt-01", "GigabitEthernet0/0/2", f"{k}-sw-01", "GigabitEthernet1/0/1")
             circ(f"vpn-{k}", "ip-vpn", "ipvpn-a", 100, "primary", (sid, f"{k}-rt-01", "GigabitEthernet0/0/0"))
+            if int(sid[1:]) % 97 == 0:          # 型と違う拠点 (予備の回線が無い。構想の図の物差し)
+                continue
             mobile = int(sid[1:]) % 5 == 0
             circ(f"bk-{k}", "mobile" if mobile else "internet", "internet", 50 if mobile else 100, "backup",
                  (sid, f"{k}-rt-01", "GigabitEthernet0/0/1"))

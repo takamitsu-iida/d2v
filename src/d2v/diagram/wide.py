@@ -6,7 +6,8 @@
 - 拠点から、つながる網の線路まで縦の線を下ろし、つながる所に点を打つ (点の無い交わりはつながっていない)
 - 2 つの拠点を直につなぐ回線 (network の無い回線) は、拠点の間の弧
 - 同じ地域で、同じ拠点の型・同じ回線の組み合わせの拠点が aggregate-over を超えたら 1 つ (×N) にまとめる
-- 拠点に data-site (まとめたものは data-sites)。使う側がクリックで拠点の図を開く。回線に data-link (circuit-id)
+- 拠点に data-site (まとめたものは data-sites)・data-type (拠点の型)・data-node。使う側がクリックで拠点の図を開く。
+  回線に data-link・data-links (circuit-id)・data-from (線の出る拠点のノード)
 """
 
 from __future__ import annotations
@@ -232,7 +233,7 @@ def render_wide(model: _D, notation: _D, *, overlay: dict[str, Any] | None = Non
             bw = (_bw_text(bws[0]) + ("–" + _bw_text(bws[-1]) if len(bws) > 1 else "")) if bws else ""
             lab = bw + (f" ×{d['count']}" if d["count"] > 1 else "")
             ly = y1 + ((14 + 12 * (k % 2)) if up else (-8 - 12 * (k % 2)))     # 隣の線の値と重ねない
-            out.append(f'<g class="link" data-link="{_e(d["ids"][0])}" data-links="{_e(",".join(d["ids"]))}" data-kind="{kind}">'
+            out.append(f'<g class="link" data-link="{_e(d["ids"][0])}" data-links="{_e(",".join(d["ids"]))}" data-kind="{kind}" data-from="{_e(nid)}">'
                        f'<title>{_e(tip)}</title>{line}'
                        f'<circle cx="{x:.1f}" cy="{y2:.1f}" r="4.5" fill="{neutral["frame"]}"/>'
                        f'<text class="lid" x="{x + 6:.1f}" y="{ly:.1f}">{_e(lab)}</text></g>')
@@ -259,7 +260,7 @@ def render_wide(model: _D, notation: _D, *, overlay: dict[str, Any] | None = Non
         used["width"].add(lw)
         path = f"M{x1:.1f},{ya:.1f} C{x1:.1f},{c1y:.1f} {x2:.1f},{c2y:.1f} {x2:.1f},{yb:.1f}"
         dash = ' stroke-dasharray="8 5"' if "dashed" in (links_n.get(kind) or {}).get("pattern", "") else ""
-        out.append(f'<g class="link" data-link="{_e(d["id"])}" data-links="{_e(d["id"])}" data-kind="{kind}">'
+        out.append(f'<g class="link" data-link="{_e(d["id"])}" data-links="{_e(d["id"])}" data-kind="{kind}" data-from="{_e(a)},{_e(b)}">'
                    f'<title>{_e(d["id"])}: {_e(d["a"])} — {_e(d["b"])} ({_e(d["service"])}・{_e(d["role"])}{("・" + _bw_text(d["mbps"])) if d["mbps"] else ""})</title>'
                    f'<path d="{path}" fill="none" stroke="{neutral["line"]}" stroke-width="{lw + 4:.1f}"{dash}/>'
                    f'<path d="{path}" fill="none" stroke="#FFFFFF" stroke-width="{max(1.5, lw):.1f}"/>'
@@ -281,7 +282,7 @@ def render_wide(model: _D, notation: _D, *, overlay: dict[str, Any] | None = Non
                         f'<text class="bt" x="{cx + 20 - k * 17:.1f}" y="{cy - 14:.1f}">{_e((marks.get(s) or {}).get("badge", "?"))}</text>'
                         for k, s in enumerate(st))
         icon = (f'<g transform="translate(5,-5)" opacity="0.6">{_icon(shapes["site"], cx, cy)}</g>' if agg else "") + _icon(shapes["site"], cx, cy)
-        attrs = f'data-sites="{_e(",".join(n["sites"]))}"' if agg else f'data-site="{_e(nid)}"'
+        attrs = (f'data-sites="{_e(",".join(n["sites"]))}"' if agg else f'data-site="{_e(nid)}"') + f' data-type="{_e(n["type"])}" data-node="{_e(nid)}"'
         tip = (f"{n['name']} ({n['type_name']}): {', '.join(n['sites'][:20])}{' …' if len(n['sites']) > 20 else ''}" if agg
                else f"{nid} {n['name']} ({n['type_name']})") + f" 機器 {n['devices']}"
         label1 = n["name"] if agg else nid

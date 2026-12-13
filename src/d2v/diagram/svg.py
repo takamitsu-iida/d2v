@@ -345,7 +345,8 @@ def _mid(pts: list[tuple[float, float]]) -> tuple[float, float]:
 _SHAPE_NAMES = {"router": "ルータ", "switch": "スイッチ", "firewall": "ファイアウォール", "load-balancer": "ロードバランサ",
                 "server": "サーバー", "host": "端末", "unknown": "種類なし", "carrier-network": "キャリアの網",
                 "internet": "インターネット", "site": "拠点", "l3": "L3 スイッチ (印)",
-                "zone": "ゾーン (×機器の数)", "zone-stub": "外のゾーンへ", "floor-stub": "ほかのフロアへ"}
+                "zone": "ゾーン (×機器の数)", "zone-stub": "外のゾーンへ", "floor-stub": "ほかのフロアへ",
+                "site-type": "拠点の型 (×拠点の数)"}
 _LINK_NAMES = {"physical": "物理", "lag": "LAG", "wan-primary": "回線 (主)", "wan-backup": "回線 (予備)",
                "tunnel": "トンネル", "management": "管理", "riser": "フロアをまたぐ線", "inter-building": "建物の間の線"}
 _STATUS_NAMES = {"fail": "FAIL", "warn": "WARN", "guessed": "推測", "added": "追加", "removed": "削除",
