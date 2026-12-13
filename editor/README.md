@@ -20,7 +20,7 @@ VS Code エディタ (YAML) ──カーソル/本文──▶ 拡張 ──▶ 
 
 ```bash
 # リポジトリルートで
-uv sync --extra web         # 初回のみ
+uv sync --extra llm --extra web   # 初回のみ (サーバーは LLM と Graphviz の経路も読み込む)
 python main.py serve        # 既定 http://127.0.0.1:8000
 ```
 
