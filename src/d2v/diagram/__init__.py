@@ -19,13 +19,14 @@ from typing import Any
 
 import yaml
 
+from d2v.diagram.layers import LAYERS, LayerInfo, annotate
 from d2v.diagram.layout import Placement, layout
 from d2v.diagram.metrics import measure, stability
-from d2v.diagram.semantics import NO_ZONE, SiteGraph, build, neighborhood, restrict, site_ids, zone_overview, zones
+from d2v.diagram.semantics import NO_SITE, NO_ZONE, SiteGraph, device_sites, build, neighborhood, restrict, site_ids, zone_overview, zones
 from d2v.diagram.svg import render_svg
 
 __all__ = ["Diagram", "load_notation", "render", "views", "site_ids", "stability", "build", "layout", "measure",
-           "NO_ZONE"]
+           "NO_ZONE", "NO_SITE", "LAYERS", "has_layer", "device_sites"]
 
 REQUIRED = ("version", "tiers", "shapes", "palettes", "links", "line-width")
 
@@ -39,6 +40,7 @@ class Diagram:
     notation_version: str = ""
     graph: SiteGraph | None = None
     placement: Placement | None = None
+    layer: LayerInfo | None = None
 
 
 def load_notation(src: str | Path | dict) -> dict:
@@ -65,9 +67,10 @@ def views(model: dict, *, notation: dict, site: str | None = None, aggregate: bo
 
 def render(model: dict, *, notation: dict, site: str | None = None, overlay: dict | None = None,
            positions: dict | None = None, aggregate: bool = True, title: str | None = None,
-           view: str = "site", zone: str | None = None, device: str | None = None) -> Diagram:
+           view: str = "site", zone: str | None = None, device: str | None = None, layer: str | None = None) -> Diagram:
     """拠点の図を描く。site を省くとモデルの機器すべて。view="zones" はゾーンの概要、view="zone" は 1 つのゾーン、
-    view="device" は機器 device と直につながる相手 (段 3。端末はまとめない)。"""
+    view="device" は機器 device と直につながる相手 (段 3。端末はまとめない)。
+    layer (l2・l3・routing) を付けると、同じ配置の上にそのレイヤーを重ねる (layers.py)。"""
     g = build(model, notation, site=site, aggregate=aggregate and view != "device")
     if view == "device":
         g = neighborhood(g, device or "")
@@ -76,6 +79,18 @@ def render(model: dict, *, notation: dict, site: str | None = None, overlay: dic
     elif view == "zone":
         g = restrict(g, zone or NO_ZONE)
     pl = layout(g, positions, max_per_row=int(((notation.get("layout") or {}).get("max-per-row")) or 0))
-    svg = render_svg(g, pl, notation, overlay=overlay, title=title if title is not None else (site or ""))
+    info = annotate(model, g, layer) if layer else None
+    svg = render_svg(g, pl, notation, overlay=overlay, title=title if title is not None else (site or ""), layer=info)
     return Diagram(svg=svg, positions=pl.positions, metrics=measure(g, pl), warnings=list(g.warnings),
-                   notation_version=str(notation.get("version", "")), graph=g, placement=pl)
+                   notation_version=str(notation.get("version", "")), graph=g, placement=pl, layer=info)
+
+
+def has_layer(model: dict, *, notation: dict, layer: str, site: str | None = None, view: str = "site",
+              zone: str | None = None) -> bool:
+    """その図にレイヤーの値があるか (無ければレイヤーの図を作らない)。"""
+    g = build(model, notation, site=site, aggregate=True)
+    if view == "zone":
+        g = restrict(g, zone or NO_ZONE)
+    elif view == "zones":
+        return False
+    return not annotate(model, g, layer).empty

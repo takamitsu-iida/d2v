@@ -119,14 +119,19 @@ def _bw_text(mbps: int | None) -> str:
 
 
 def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, Any] | None = None,
-               title: str = "") -> str:
+               title: str = "", layer: Any = None) -> str:
+    """layer (layers.LayerInfo) があれば、色はレイヤー (規約 views.layer: color layer)。レイヤーに入る機器・線だけを
+    レイヤーの色に、ほかは灰色にし、線と機器にレイヤーの値を添える。"""
     overlay = overlay or {}
     pal = notation["palettes"]
     neutral = pal["neutral"]
     shapes = notation["shapes"]
     links_n = notation["links"]
     marks = notation.get("status-marks") or {}
-    zcol = _zone_colors(g, pal)
+    lspec = notation.get("layers") or {}
+    lcol = (pal.get("layer") or {}).get(layer.layer, "#0072B2") if layer is not None else ""
+    off = str(lspec.get("off-color") or "#c8c8c8")
+    zcol = {} if layer is not None else _zone_colors(g, pal)
     name_max = int((notation.get("text") or {}).get("name-max", 24))
     used: dict[str, set] = {"shape": set(), "link": set(), "zone": set(), "status": set(), "width": set()}
 
@@ -154,6 +159,8 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
         if not spec.get("width-fixed"):
             used["width"].add(w)
         color = spec.get("color") or neutral["line"]
+        if layer is not None:
+            color = lcol if i in layer.links else off
         d = f"M{pts[0][0]:.1f},{pts[0][1]:.1f} " + " ".join(f"L{x:.1f},{y:.1f}" for x, y in pts[1:])
         pat = spec.get("pattern", "solid")
         dash = {"dashed": "6 4", "dotted": "1.5 3", "double-dashed": "8 5"}.get(pat, "")
@@ -180,6 +187,8 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
         unk = (notation.get("line-width-unknown-label") or "?") if lk.mbps is None and kind != "management" else ""
         cnt = f" ×{lk.members}" if lk.members > 1 and kind != "lag" else ""
         seg.append(f'<text class="lid" x="{mx + 8:.1f}" y="{my + 12:.1f}">{_e(lid)}{_e(unk)}{_e(cnt)}</text>')
+        if layer is not None and layer.links.get(i):
+            seg.append(f'<text class="ly" x="{mx + 8:.1f}" y="{my + 25:.1f}" fill="{lcol}">{_e(_trim(layer.links[i], 34))}</text>')
         # 両端のインタフェース名
         for (x0, y0), (x1, y1), name in ((pts[0], pts[1], lk.a_if), (pts[-1], pts[-2], lk.b_if)):
             if name:
@@ -188,6 +197,26 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
                 seg.append(f'<text class="if" x="{tx + 3:.1f}" y="{ty + 4:.1f}">{_e(short_if(name))}</text>')
         seg.append("</g>")
         out.append("".join(seg))
+
+    # レイヤーのセッション (BGP など): 機器の間の点線の弧
+    if layer is not None:
+        for a, b, lab in layer.sessions:
+            if a not in pl.pos or b not in pl.pos:
+                continue
+            (x1, y1), (x2, y2) = pl.pos[a], pl.pos[b]
+            y1, y2 = y1 + ICON_CY, y2 + ICON_CY
+            mx, my = (x1 + x2) / 2, (y1 + y2) / 2
+            L = max(1.0, ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5)
+            bend = min(80.0, 30 + L / 6)
+            cx, cy = mx - (y2 - y1) / L * bend, my + (x2 - x1) / L * bend
+            if cy > my:                       # 弧は上へ膨らませる (線の真ん中の ID・値と重ならないように)
+                cx, cy = 2 * mx - cx, 2 * my - cy
+            out.append(f'<g class="session"><title>{_e(f"{lab}: {a} — {b}")}</title>'
+                       f'<path d="M{x1:.1f},{y1:.1f} Q{cx:.1f},{cy:.1f} {x2:.1f},{y2:.1f}" fill="none" stroke="{lcol}" '
+                       f'stroke-width="1.6" stroke-dasharray="5 4"/>'
+                       f'<text class="ly" x="{(mx + cx) / 2:.1f}" y="{(my + cy) / 2:.1f}" fill="{lcol}">{_e(lab)}</text></g>')
+        if layer.sessions:
+            used["status"].add("__session")
 
     # 機器
     for nid in sorted(g.nodes, key=natural_key):
@@ -202,6 +231,8 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
         if col:
             used["zone"].add(n.zone)
         stroke = col or neutral["frame"]
+        if layer is not None:
+            stroke = lcol if nid in layer.nodes else off
         fill = neutral["fill"]
         st = overlay.get(nid) or {}
         stats = [s for s in STATUS_ORDER if s in (st.get("status") or [])]
@@ -257,9 +288,12 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
                    f'<g class="icon" stroke="{stroke}" fill="{fill}" stroke-width="1.8">{icon}</g>'
                    f'<text class="nl" x="{x:.1f}" y="{y + 19:.1f}">{_e(label1)}</text>'
                    + (f'<text class="ns" x="{x:.1f}" y="{y + 32:.1f}">{_e(label2)}</text>' if label2 else "")
+                   + ("".join(f'<text class="ly lyn" x="{x:.1f}" y="{y + (45 if label2 else 32) + k * 13:.1f}" fill="{lcol}">'
+                              f'{_e(t)}</text>' for k, t in enumerate(_wrap(layer.nodes.get(nid, ""), 20, 2)))
+                      if layer is not None else "")
                    + "</g>")
 
-    legend, lh = _legend(notation, used, zcol, pl.width)
+    legend, lh = _legend(notation, used, zcol, pl.width, layer=(layer.layer, lcol, off) if layer is not None else None)
     width = max(pl.width, 560)
     height = pl.height + lh + 20
     style = (f"text{{font-family:{(notation.get('text') or {}).get('font', 'sans-serif')},'Noto Sans JP',sans-serif;"
@@ -269,7 +303,7 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
              f".nl,.ns,.bt,.lg-c{{text-anchor:middle}}.nl{{font-weight:bold}}.ns{{fill:#555}}"
              f".if,.lid,.ll{{fill:#444}}.lid{{fill:#888}}.l3{{font-size:{FONT - 1}px;font-weight:bold;fill:#333;stroke:none}}"
              f".frame{{fill:none;stroke:{neutral['text']}}}.badge{{fill:#fff;stroke:{neutral['text']};stroke-width:1.2}}"
-             f".bt{{font-weight:bold}}.node{{cursor:pointer}}")
+             f".bt{{font-weight:bold}}.node{{cursor:pointer}}.ly{{font-weight:bold}}.lyn{{text-anchor:middle}}")
     head = (f'<svg xmlns="http://www.w3.org/2000/svg" class="d2v-diagram" viewBox="{pl.origin_x:.0f} 0 {width:.0f} {height:.0f}" '
             f'width="{width:.0f}" height="{height:.0f}" data-notation-version="{_e(notation.get("version", ""))}" '
             f'role="img" aria-label="{_e(title or "構成図")}"><style>{style}</style>'
@@ -277,6 +311,20 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
     if title:
         head += f'<text x="{pl.origin_x + 12:.0f}" y="22" style="font-size:{FONT + 3}px;font-weight:bold">{_e(title)}</text>'
     return head + "".join(out) + f'<g transform="translate({pl.origin_x:.0f},{pl.height + 10:.1f})">{legend}</g></svg>'
+
+
+def _wrap(text: str, width: int, lines: int) -> list[str]:
+    """「 · 」で区切った値を、機器の幅に収まる行に分ける (行が足りなければ最後を …)。"""
+    out: list[str] = []
+    for part in [p for p in text.split(" · ") if p]:
+        if out and len(out[-1]) + 3 + len(part) <= width:
+            out[-1] += " · " + part
+        else:
+            out.append(part)
+    if len(out) > lines:
+        out = out[:lines]
+        out[-1] = _trim(out[-1] + " …", width + 2)
+    return [_trim(t, width + 2) for t in out]
 
 
 def _mid(pts: list[tuple[float, float]]) -> tuple[float, float]:
@@ -301,7 +349,8 @@ _STATUS_NAMES = {"fail": "FAIL", "warn": "WARN", "guessed": "推測", "added": "
                  "drift": "ずれ", "unsupported": "部品なし", "changed": "変更"}
 
 
-def _legend(notation: _D, used: dict[str, set], zcol: dict[str, str], width: float) -> tuple[str, float]:
+def _legend(notation: _D, used: dict[str, set], zcol: dict[str, str], width: float,
+            layer: tuple[str, str, str] | None = None) -> tuple[str, float]:
     """図で使った表現だけの凡例と、その高さ。"""
     shapes, links_n, marks = notation["shapes"], notation["links"], notation.get("status-marks") or {}
     items: list[str] = []
@@ -332,6 +381,13 @@ def _legend(notation: _D, used: dict[str, set], zcol: dict[str, str], width: flo
     for z in sorted(used["zone"], key=natural_key):
         cells.append((f'<rect x="-10" y="-7" width="20" height="14" fill="#fff" stroke="{zcol[z]}" stroke-width="2"/>',
                       f"ゾーン {z}"))
+    if layer:
+        name, col, off = layer
+        lname = ((notation.get("layers") or {}).get(name) or {}).get("name", name)
+        cells.append((f'<path d="M-16,0 H16" stroke="{col}" stroke-width="2.5"/>', f"{lname} に入る"))
+        cells.append((f'<path d="M-16,0 H16" stroke="{off}" stroke-width="2.5"/>', "入らない"))
+        if "__session" in used["status"]:
+            cells.append((f'<path d="M-16,0 H16" stroke="{col}" stroke-width="1.6" stroke-dasharray="5 4"/>', "セッション (BGP)"))
     for s in [s for s in STATUS_ORDER if s in used["status"]]:
         cells.append((f'<circle r="7.5" fill="#fff" stroke="#000"/><text class="bt" y="4">{_e(marks.get(s, {}).get("badge", "?"))}</text>',
                       _STATUS_NAMES.get(s, s)))

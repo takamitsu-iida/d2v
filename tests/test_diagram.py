@@ -183,3 +183,25 @@ def test_device_view():
     assert "hq-core-01" in ids and "hq-core-02" in ids          # 組の相手
     assert all("hq-core-01" in (lk.a, lk.b) or {lk.a, lk.b} == {"hq-core-01", "hq-core-02"} for lk in d.graph.links)
     assert "Δ" in d.svg
+
+
+def test_site_inferred_from_links():
+    m = _m("sample_campus_cisco.yaml")                  # site-id があるのは core-sw01 だけ
+    from d2v.diagram import NO_SITE, site_ids
+    assert site_ids(m) == ["HQ", NO_SITE]                # dhcp-srv01 は物理の接続が無く、どの拠点にも入れられない
+    assert set(render(m, notation=NOTATION, site=NO_SITE).graph.nodes) == {"dhcp-srv01"}
+    d = render(m, notation=NOTATION, site="HQ")
+    assert {"core-sw01", "floor1-sw01", "floor2-sw01", "wan-rtr01"} <= set(d.graph.nodes)
+    assert any("推測" in w for w in d.warnings)
+
+
+def test_layers():
+    from d2v.diagram.layers import annotate
+    m = _m("sample_campus_cisco.yaml")
+    d = render(m, notation=NOTATION, site="HQ", layer="l2")
+    assert "T 10,20,99,120 n999" in d.svg and d.layer.links
+    m2 = _m("sample_srv6_lab.yaml")
+    r = render(m2, notation=NOTATION, layer="routing")
+    assert r.layer.sessions == [("PE1", "PE2", "iBGP")]
+    assert "iBGP→" not in " ".join(r.layer.nodes.values())       # 相手は loopback で引ける
+    assert annotate(m2, r.graph, "l2").empty

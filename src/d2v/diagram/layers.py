@@ -1,0 +1,236 @@
+"""レイヤーの重ね (段 3、表記の規約 views.layer・layers)。拠点の図と同じ配置の上に、1 つのレイヤーを色で重ねる。
+
+- l2      リンクに VLAN (アクセス A 10 / トランク T 10,20 n999)。機器は VLAN を持つものを色に
+- l3      リンクにサブネット (両端のアドレスのあるインタフェース)。機器に SVI・Loopback・HSRP / VRRP の仮想 IP
+- routing リンクに OSPF のエリア・IS-IS。機器にプロセス (OSPF 1・BGP AS・IS-IS のタグ)。BGP のセッションを点線で
+
+モデルの値だけを読み、推測しない。レイヤーに当たる物が無ければ空 (図を作らない)。
+"""
+
+from __future__ import annotations
+
+import ipaddress
+from dataclasses import dataclass, field
+from typing import Any
+
+from d2v.diagram.semantics import SiteGraph, natural_key
+
+_D = dict[str, Any]
+LAYERS = ("l2", "l3", "routing")
+LAYER_NAMES = {"l2": "L2 (VLAN)", "l3": "L3 (サブネット)", "routing": "ルーティング"}
+
+
+@dataclass
+class LayerInfo:
+    layer: str
+    nodes: dict[str, str] = field(default_factory=dict)          # 機器 → 添える文字 (空でもレイヤーに入る)
+    links: dict[int, str] = field(default_factory=dict)          # g.links の番号 → 線に添える文字
+    sessions: list[tuple[str, str, str]] = field(default_factory=list)   # (機器, 機器, 文字) 点線
+
+    @property
+    def empty(self) -> bool:
+        return not (self.links or self.sessions or any(self.nodes.values()))
+
+
+def _nm(model: _D) -> _D:
+    return model.get("network-model", model) if isinstance(model, dict) else {}
+
+
+def _vl(ids: list[int]) -> str:
+    """VLAN の番号を 10-12,20 のように縮める。"""
+    ids = sorted(set(ids))
+    out, i = [], 0
+    while i < len(ids):
+        j = i
+        while j + 1 < len(ids) and ids[j + 1] == ids[j] + 1:
+            j += 1
+        out.append(str(ids[i]) if j - i < 2 else f"{ids[i]}-{ids[j]}")
+        if j - i == 1:
+            out.append(str(ids[j]))
+        i = j + 1
+    return ",".join(out)
+
+
+def _ends(nm: _D, g: SiteGraph, i: int) -> list[tuple[str, list[str]]]:
+    """リンクの両端の (機器, そのインタフェースの名前の候補 [物理, 属する LAG])。"""
+    lk = g.links[i]
+    member: dict[tuple[str, str], str] = {}
+    for lag in (nm.get("layer2-layer") or {}).get("link-aggregation") or []:
+        for m in lag.get("member-interface") or []:
+            member[(str(lag.get("device-id")), str(m.get("interface-id")))] = str(lag.get("lag-id"))
+    conns = {str(c.get("connection-id")): c for c in (nm.get("physical-layer") or {}).get("physical-connection") or []}
+    names: dict[str, set[str]] = {lk.a: set(), lk.b: set()}
+    for src in lk.source or [lk.id]:
+        c = conns.get(str(src))
+        for e in (c or {}).get("endpoint") or []:
+            d, f = str(e.get("device-id")), str(e.get("interface-id") or "")
+            if d in names and f:
+                names[d].add(f)
+                if e.get("lag-ref"):
+                    names[d].add(str(e["lag-ref"]))
+                if (d, f) in member:
+                    names[d].add(member[(d, f)])
+    for d, f in ((lk.a, lk.a_if), (lk.b, lk.b_if)):
+        if f:
+            names[d].add(f)
+    return [(d, sorted(v)) for d, v in names.items()]
+
+
+def _l2(nm: _D, g: SiteGraph) -> LayerInfo:
+    info = LayerInfo("l2")
+    cfg = {(str(x.get("device-id")), str(x.get("interface-id"))): x
+           for x in (nm.get("layer2-layer") or {}).get("layer2-interface-config") or []}
+    for i, lk in enumerate(g.links):
+        labs = []
+        for d, ifs in _ends(nm, g, i):
+            c = next((cfg[(d, f)] for f in ifs if (d, f) in cfg), None)
+            if not c or c.get("l2-mode") in (None, "layer3"):
+                continue
+            if c.get("l2-mode") == "trunk":
+                v = [int(t.get("vlan-id")) for t in c.get("trunk-vlans") or [] if t.get("vlan-id") is not None]
+                s = "T " + (_vl(v) if v else "all") + (f" n{c['native-vlan']}" if c.get("native-vlan") else "")
+            else:
+                s = f"A {c.get('access-vlan') or c.get('vlan-id') or '?'}"
+            if s not in labs:
+                labs.append(s)
+            info.nodes.setdefault(d, "")
+        if labs:
+            info.links[i] = " / ".join(labs)
+    for (d, _f) in cfg:
+        if d in g.nodes:
+            info.nodes.setdefault(d, "")
+    return info
+
+
+def _addrs(nm: _D) -> dict[tuple[str, str], list[_D]]:
+    out: dict[tuple[str, str], list[_D]] = {}
+    for x in (nm.get("layer3-layer") or {}).get("layer3-interface-config") or []:
+        out[(str(x.get("device-id")), str(x.get("interface-id")))] = x.get("addresses") or []
+    return out
+
+
+def _net(a: _D) -> str:
+    try:
+        return str(ipaddress.ip_interface(f"{a['ip-address']}/{a['prefix-length']}").network)
+    except (KeyError, ValueError):
+        return ""
+
+
+def _l3(nm: _D, g: SiteGraph) -> LayerInfo:
+    info = LayerInfo("l3")
+    addrs = _addrs(nm)
+    for i, lk in enumerate(g.links):
+        nets: list[str] = []
+        for d, ifs in _ends(nm, g, i):
+            for f in ifs:
+                for a in addrs.get((d, f)) or []:
+                    n = _net(a)
+                    if n and n not in nets:
+                        nets.append(n)
+                    info.nodes.setdefault(d, "")
+        if nets:
+            info.links[i] = " / ".join(nets[:2]) + (" …" if len(nets) > 2 else "")
+    svi: dict[str, list[int]] = {}
+    lo: dict[str, list[str]] = {}
+    for (d, f), xs in addrs.items():
+        if d not in g.nodes:
+            continue
+        if f.lower().startswith("vlan") and f[4:].isdigit():
+            svi.setdefault(d, []).append(int(f[4:]))
+        elif f.lower().startswith("loopback") and xs:
+            lo.setdefault(d, []).append(f"Lo{f[8:]} {xs[0].get('ip-address')}")
+    for dv in (nm.get("physical-layer") or {}).get("device") or []:
+        d, v = str(dv.get("device-id")), dv.get("loopback")
+        if d in g.nodes and isinstance(v, str) and d not in lo:
+            lo[d] = [f"Lo {v}"]
+    fh: dict[str, list[str]] = {}
+    for x in (nm.get("layer3-layer") or {}).get("first-hop-redundancy") or []:
+        d = str(x.get("device-id"))
+        if d in g.nodes:
+            fh.setdefault(d, []).append(f"{str(x.get('protocol') or 'fhrp').upper()} {x.get('virtual-ip-address')}")
+    for d in sorted(set(svi) | set(lo) | set(fh), key=natural_key):
+        parts = ([f"SVI {_vl(svi[d])}"] if d in svi else []) + lo.get(d, [])[:1] + fh.get(d, [])[:1]
+        info.nodes[d] = " · ".join(parts)
+    return info
+
+
+def _routing(nm: _D, g: SiteGraph) -> LayerInfo:
+    info = LayerInfo("routing")
+    l3 = nm.get("layer3-layer") or {}
+    rt = {(str(x.get("device-id")), str(x.get("interface-id"))): x.get("routing") or {}
+          for x in l3.get("layer3-interface-config") or []}
+    for i, lk in enumerate(g.links):
+        labs = []
+        for d, ifs in _ends(nm, g, i):
+            for f in ifs:
+                r = rt.get((d, f)) or {}
+                if r.get("ospf-area") is not None:
+                    s = f"OSPF a{r['ospf-area']}"
+                elif r.get("isis-enabled"):
+                    s = "IS-IS"
+                else:
+                    continue
+                if s not in labs:
+                    labs.append(s)
+                info.nodes.setdefault(d, "")
+        if labs:
+            info.links[i] = " / ".join(labs)
+    owner: dict[str, str] = {}
+    for (d, _f), xs in _addrs(nm).items():
+        for a in xs:
+            if a.get("ip-address"):
+                owner[str(a["ip-address"])] = d
+    for dv in (nm.get("physical-layer") or {}).get("device") or []:      # 機器の loopback (yang の device/loopback)
+        for v in ([dv.get("loopback")] if isinstance(dv.get("loopback"), str) else dv.get("loopback") or []):
+            if isinstance(v, str):
+                owner.setdefault(v.split("/")[0], str(dv.get("device-id")))
+    asn: dict[str, Any] = {}
+    for x in l3.get("routing-config") or []:
+        d = str(x.get("device-id"))
+        if d not in g.nodes:
+            continue
+        parts = []
+        if x.get("ospf"):
+            parts.append(f"OSPF {x['ospf'].get('process-id', '')}".strip())
+        if x.get("isis"):
+            parts.append(f"IS-IS {x['isis'].get('tag', '')}".strip())
+        if x.get("bgp"):
+            asn[d] = x["bgp"].get("local-asn")
+            parts.append(f"BGP AS{asn[d]}")
+        if x.get("srv6"):
+            parts.append("SRv6")
+        info.nodes[d] = " · ".join(parts)
+    seen: set[tuple[str, str]] = set()
+    ext: dict[str, list[str]] = {}
+    for x in l3.get("routing-config") or []:
+        d = str(x.get("device-id"))
+        if d not in g.nodes:
+            continue
+        for nb in (x.get("bgp") or {}).get("neighbor") or []:
+            peer = owner.get(str(nb.get("neighbor-address")))
+            pas = nb.get("peer-asn")
+            kind = "iBGP" if pas is not None and pas == asn.get(d) else "eBGP"
+            if peer and peer in g.nodes and peer != d:
+                key = tuple(sorted([d, peer]))
+                if key not in seen:
+                    seen.add(key)
+                    info.sessions.append((key[0], key[1], kind))
+            else:
+                ext.setdefault(d, []).append(f"{kind}→AS{pas}")
+    for s in l3.get("bgp-session") or []:
+        eps = [str(e.get("device-id")) for e in s.get("endpoint") or []]
+        if len(eps) == 2 and all(e in g.nodes for e in eps):
+            key = tuple(sorted(eps))
+            if key not in seen:
+                seen.add(key)
+                info.sessions.append((key[0], key[1], "iBGP" if s.get("type") == "ibgp" else "eBGP"))
+    for d, xs in ext.items():
+        info.nodes[d] = " · ".join(x for x in (info.nodes.get(d, ""), xs[0] + (f" ほか {len(xs) - 1}" if len(xs) > 1 else "")) if x)
+    return info
+
+
+def annotate(model: _D, g: SiteGraph, layer: str) -> LayerInfo:
+    if layer not in LAYERS:
+        raise ValueError(f"レイヤー {layer} はありません ({', '.join(LAYERS)})")
+    nm = _nm(model)
+    return {"l2": _l2, "l3": _l3, "routing": _routing}[layer](nm, g)

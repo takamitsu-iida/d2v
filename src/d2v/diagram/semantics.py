@@ -82,8 +82,48 @@ def _nm(model: _D) -> _D:
     return model.get("network-model", model) if isinstance(model, dict) else {}
 
 
+NO_SITE = "(拠点なし)"
+
+
+def device_sites(model: _D) -> tuple[dict[str, str], set[str]]:
+    """機器 → 拠点。location/site-id の無い機器は、物理の接続をたどって site-id のある機器が 1 つの拠点だけなら
+    その拠点に入れる (推測。2 つ目の値)。たどれない・拠点が 2 つ以上なら NO_SITE。"""
+    nm = _nm(model)
+    devs = [d for d in (nm.get("physical-layer") or {}).get("device") or [] if isinstance(d, dict) and d.get("device-id")]
+    site = {str(d["device-id"]): str(((d.get("location") or {}).get("site-id")) or "") for d in devs}
+    adj: dict[str, set[str]] = defaultdict(set)
+    for c in (nm.get("physical-layer") or {}).get("physical-connection") or []:
+        eps = [str(e.get("device-id")) for e in c.get("endpoint") or [] if isinstance(e, dict)]
+        if len(eps) == 2 and all(e in site for e in eps):
+            adj[eps[0]].add(eps[1])
+            adj[eps[1]].add(eps[0])
+    guessed: set[str] = set()
+    out = dict(site)
+    for d, s0 in site.items():
+        if s0:
+            continue
+        seen, stack, found = {d}, [d], set()
+        while stack:                       # 拠点の無い機器だけを通ってたどる
+            x = stack.pop()
+            for y in adj[x]:
+                if y in seen:
+                    continue
+                seen.add(y)
+                if site[y]:
+                    found.add(site[y])
+                else:
+                    stack.append(y)
+        if len(found) == 1:
+            out[d] = found.pop()
+            guessed.add(d)
+        else:
+            out[d] = NO_SITE
+    return out, guessed
+
+
 def site_ids(model: _D) -> list[str]:
-    """図を描ける拠点の ID。sites/site の順、無ければ機器の location/site-id から。"""
+    """図を描ける拠点の ID。sites/site の順、無ければ機器の location/site-id から。拠点のある機器があって、
+    どの拠点にも入れられない機器があれば NO_SITE も (拠点がどの機器にも無ければ空 = モデル全体で 1 枚)。"""
     nm = _nm(model)
     listed = [str(s["site-id"]) for s in (nm.get("sites") or {}).get("site") or [] if s.get("site-id")]
     used = []
@@ -91,7 +131,10 @@ def site_ids(model: _D) -> list[str]:
         s = str(((d.get("location") or {}).get("site-id")) or "")
         if s and s not in used:
             used.append(s)
-    return [s for s in listed if s in used] + [s for s in used if s not in listed]
+    out = [s for s in listed if s in used] + [s for s in used if s not in listed]
+    if out and NO_SITE in device_sites(model)[0].values():
+        out.append(NO_SITE)
+    return out
 
 
 def _speed_mbps(dev: _D | None, ifname: str) -> int | None:
@@ -108,8 +151,13 @@ def build(model: _D, notation: _D, *, site: str | None = None, aggregate: bool =
     nm = _nm(model)
     pl = nm.get("physical-layer") or {}
     devices = [d for d in pl.get("device") or [] if isinstance(d, dict) and d.get("device-id")]
+    warnings: list[str] = []
     if site:
-        devices = [d for d in devices if str((d.get("location") or {}).get("site-id") or "") == site]
+        where, guessed = device_sites(model)
+        devices = [d for d in devices if where.get(str(d["device-id"])) == site]
+        g_in = sorted((str(d["device-id"]) for d in devices if str(d["device-id"]) in guessed), key=natural_key)
+        if g_in:
+            warnings.append(f"拠点 (location/site-id) の無い機器 {', '.join(g_in)} を、つながる機器の拠点 {site} に入れた (推測)")
     dev_map = {str(d["device-id"]): d for d in devices}
 
     tiers = [t["id"] for t in notation["tiers"]]
@@ -131,7 +179,6 @@ def build(model: _D, notation: _D, *, site: str | None = None, aggregate: bool =
             l3dev.add(str(s["device-id"]))
 
     nodes: dict[str, Node] = {}
-    warnings: list[str] = []
     for d in devices:
         did = str(d["device-id"])
         loc = d.get("location") or {}
