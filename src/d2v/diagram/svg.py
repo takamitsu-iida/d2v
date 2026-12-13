@@ -354,8 +354,9 @@ _STATUS_NAMES = {"fail": "FAIL", "warn": "WARN", "guessed": "推測", "added": "
 
 
 def _legend(notation: _D, used: dict[str, set], zcol: dict[str, str], width: float,
-            layer: tuple[str, str, str] | None = None, regions: dict[str, str] | None = None) -> tuple[str, float]:
-    """図で使った表現だけの凡例と、その高さ。"""
+            layer: tuple[str, str, str] | None = None, regions: dict[str, str] | None = None,
+            extra: list[tuple[str, str]] | None = None) -> tuple[str, float]:
+    """図で使った表現だけの凡例と、その高さ。extra: 図に固有の項目 (記号の SVG, 名前)。"""
     shapes, links_n, marks = notation["shapes"], notation["links"], notation.get("status-marks") or {}
     items: list[str] = []
     col_w, x, y, row = 150, 12, 18, 0
@@ -397,6 +398,7 @@ def _legend(notation: _D, used: dict[str, set], zcol: dict[str, str], width: flo
         if "__session" in used["status"]:
             cells.append((f'<path d="M-16,0 H16" stroke="{col}" stroke-width="1.6" stroke-dasharray="5 4"/>',
                           "VPN (RT の合う PE)" if base == "vrf" else "セッション (BGP)"))
+    cells += extra or []
     for s in [s for s in STATUS_ORDER if s in used["status"]]:
         cells.append((f'<circle r="7.5" fill="#fff" stroke="#000"/><text class="bt" y="4">{_e(marks.get(s, {}).get("badge", "?"))}</text>',
                       _STATUS_NAMES.get(s, s)))

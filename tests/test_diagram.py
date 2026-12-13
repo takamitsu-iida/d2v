@@ -275,7 +275,8 @@ def test_wide_area():
     assert [d["id"] for d in w["direct"]] == ["p2p-hq-dc"]
     assert w["regions"] == {"kanto": "関東 (東日本)", "kansai": "関西 (西日本)"}
     d = render(m, notation=NOTATION, view="wide", overlay={"osaka-rt-01": {"status": ["warn"]}})
-    assert 'data-site="OSAKA"' in d.svg and 'data-links="vpn-osaka"' in d.svg and "地域 関東 (東日本)" in d.svg
+    assert 'data-site="OSAKA"' in d.svg and 'data-links="vpn-osaka"' in d.svg and "地域 関東" in d.svg
+    assert 'class="region parent" data-region="east-japan"' in d.svg          # 親の地域は外の枠
     assert d.metrics == {"nodes": 5, "links": 10, "networks": 2}
     import re
     osaka = re.search(r'data-site="OSAKA"[^>]*>.*?<text class="nl"', d.svg).group(0)
@@ -292,6 +293,35 @@ def test_wide_area_synthetic_300():
     assert d.metrics["nodes"] < 40 and d.metrics["networks"] == 2
     assert "小規模拠点 ×" in d.svg and "data-sites=" in d.svg
     assert render(enterprise(300), notation=NOTATION, view="wide").svg == d.svg
+
+
+def test_wide_area_wrap_nest_overlay():
+    """47 の都道府県 (地域が 3 段): 横に広ければ組に折り返し、親の地域は外の枠。オーバーレイは点線の線路"""
+    import re
+    from d2v.diagram import wide_graph
+    from d2v.diagram.synth import enterprise
+    m = enterprise(300, "prefecture")
+    d = render(m, notation=NOTATION, view="wide")
+    wv, hv = map(float, re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', d.svg).groups())
+    max_w = NOTATION["views"]["wide-area"].get("max-width", 2400)
+    assert wv <= max_w + 400, wv                                       # 折り返す (線路の名前の幅などを足しても)
+    assert any("組に折り返した" in x for x in d.warnings)
+    segs = {int(x) for x in re.findall(r'data-external="net:ipvpn-a" data-seg="(\d+)"', d.svg)}
+    assert len(segs) >= 3                                              # 網の線路は組ごとに描き直す
+    assert 'data-region="east-japan"' in d.svg and 'data-region="kanto"' in d.svg and 'data-region="tokyo"' in d.svg
+    # 拠点は 1 回だけ (折り返しで消えたり重なったりしない)
+    w = wide_graph(m, NOTATION)
+    for nid in w["nodes"]:
+        assert d.svg.count(f'data-node="{nid}"') == 1, nid
+    # オーバーレイ: 線路・hub の菱形・拠点からの点線。まとめの鍵にも入る
+    assert [o["id"] for o in w["overlays"]] == ["sdwan", "inet-vpn"]
+    assert 'data-overlay="sdwan"' in d.svg and 'data-role="hub"' in d.svg and "オーバーレイの hub" in d.svg
+    assert {e["role"] for e in w["odrops"] if e["overlay"] == "sdwan"} == {"hub", "spoke"}
+    # 組をまたぐ直の回線は、両端に相手の名前の付いた短い線
+    assert d.svg.count('data-link="p2p-dc1-dc2"') == 2 and "→ DC2" in d.svg and "→ DC1" in d.svg   # 埼玉と大阪は別の組
+    # 300 拠点を地域 (8) だけで描くと 1 組
+    d1 = render(enterprise(300), notation=NOTATION, view="wide")
+    assert not any("折り返した" in x for x in d1.warnings)
 
 
 def test_concept():

@@ -50,12 +50,25 @@ def concept_graph(model: _D) -> _D:
                 circ.setdefault(str(e["site-id"]), []).append(k)
         elif len(eps) >= 2:
             direct.append((str(eps[0]["site-id"]), str(eps[1]["site-id"]), c))
+    ovname: dict[str, str] = {}
+    ovs: dict[str, list[tuple[str, str]]] = {}          # 拠点 → [(オーバーレイ, 役割)]
+    for o in sd.get("overlay") or []:
+        if not o.get("overlay-id"):
+            continue
+        oid = str(o["overlay-id"])
+        ovname[oid] = str(o.get("name") or oid)
+        topo = str(o.get("topology") or "hub-and-spoke")
+        for m in o.get("member") or []:
+            if isinstance(m, dict) and m.get("site-id"):
+                ovs.setdefault(str(m["site-id"]), []).append(
+                    (oid, str(m.get("role") or ("spoke" if topo == "hub-and-spoke" else "peer"))))
     stype = {str(s["site-id"]): (str(s.get("site-type") or "") if str(s.get("site-type") or "") in types else NO_TYPE)
              for s in sites}
 
     def pattern(sid: str) -> tuple:
         # サービスは見ない (予備がインターネットかモバイルかは同じつなぎ方として数える)
-        return (routers[sid], tuple(sorted((n, r) for n, r, _s in circ.get(sid, []))))
+        # オーバーレイ (と役割) もつなぎ方に入れる (SD-WAN に入っていない拠点は型と違う)
+        return (routers[sid], tuple(sorted((n, r) for n, r, _s in circ.get(sid, []))), tuple(sorted(ovs.get(sid, []))))
 
     out: OrderedDict[str, _D] = OrderedDict()
     for tid in list(types) + [NO_TYPE]:
@@ -77,7 +90,8 @@ def concept_graph(model: _D) -> _D:
         out[tid] = {"id": tid, "name": str(t.get("name") or tid), "description": str(t.get("description") or ""),
                     "sites": ss, "off": off, "routers": std[0],
                     "switches": round(sum(switches[s] for s in ss) / len(ss)) if ss else 0,
-                    "links": list(links.values())}
+                    "links": list(links.values()),
+                    "overlays": [{"id": o, "name": ovname.get(o, o), "role": r} for o, r in std[2]]}
     # 型ごとの帯域 (標準のつなぎ方の拠点の、その網・role の回線の帯域の範囲)
     for tid, t in out.items():
         for lk in t["links"]:
@@ -118,7 +132,8 @@ def render_concept(model: _D, notation: _D, *, title: str = "") -> tuple[str, li
     cat = pal["categorical"]
     tcol = {t: (cat[i] if i < len(cat) else pal["overflow"]) for i, t in enumerate(types)}
 
-    box_h = 30 + 16 * (1 + max((len(t["links"]) + bool(t["description"]) + bool(t["off"]) for t in types.values()), default=0))
+    box_h = 30 + 16 * (1 + max((len(t["links"]) + len(t["overlays"]) + bool(t["description"]) + bool(t["off"])
+                                for t in types.values()), default=0))
     ncols = max(len(top), len(bottom), len(nets), 1)
     width = 60 + ncols * (BOX_W + GAP_X)
     y_top, y_net = 70, 70 + box_h + ROW_GAP
@@ -209,6 +224,8 @@ def render_concept(model: _D, notation: _D, *, title: str = "") -> tuple[str, li
             bwt = (_bw_text(lk["mbps"][0]) + ("–" + _bw_text(lk["mbps"][-1]) if len(lk["mbps"]) > 1 else "")) if lk["mbps"] else ""
             rows.append((f"{'主' if lk['role'] == 'primary' else '予備' if lk['role'] == 'backup' else lk['role']} "
                          f"{svc} {bwt} → {lk['network']}", "ts"))
+        for o in x["overlays"]:                  # 標準で参加するオーバーレイ
+            rows.append((f"{o['name']} の {o['role']}", "ts ovt"))
         if x["description"]:
             rows.append((_trim(x["description"], 24), "ts td"))
         if off:
@@ -226,6 +243,7 @@ def render_concept(model: _D, notation: _D, *, title: str = "") -> tuple[str, li
     style = (f"text{{font-family:{(notation.get('text') or {}).get('font', 'sans-serif')},'Noto Sans JP',sans-serif;"
              f"font-size:{FONT}px;fill:{neutral['text']}}}.nl,.bt{{text-anchor:middle}}.nl{{font-weight:bold}}"
              f".tn{{font-weight:bold;font-size:{FONT + 2}px}}.ts{{fill:#444}}.td{{fill:#777}}.warnt{{fill:#b35900;font-weight:bold}}"
+             f".ovt{{fill:{(pal.get('layer') or {}).get('overlay', '#CC79A7')}}}"
              f".lid{{fill:#444;font-size:{FONT - 1}px}}.badge{{fill:#fff;stroke:{neutral['text']};stroke-width:1.2}}"
              f".bt{{font-weight:bold}}.stype{{cursor:pointer}}")
     h = height + lh + 20

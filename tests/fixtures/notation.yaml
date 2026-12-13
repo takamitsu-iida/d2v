@@ -25,6 +25,7 @@ approved_versions:
 #   - レイヤーの重ね (layers。VRF ごとの図を含む)
 #   - 広域の図 (views.wide-area の bus・aggregate-over。段階 5)
 #   - 構想の図 (views.concept の standard・off-type。段階 5)
+#   - 広域の図の地域の入れ子・折り返し・オーバーレイ (views.wide-area の nest・max-width・overlay。段階 5 の残り)
 
 # ---------------------------------------------------------------------------
 # 原則: 一つの表現の手段には一つの意味だけを割り当てる
@@ -264,7 +265,15 @@ views:
     # v0.2 (段階 5): キャリアの網は横の線路 (バス)、拠点は地域の枠に入れて線路の上下に並べ、縦の線で網へ下ろす。
     # つながる所に点 (点の無い交わりはつながっていない)。拠点どうしの直の回線は弧
     bus: true
-    aggregate-over: 6         # 同じ地域で、同じ拠点の型・同じ回線の組み合わせの拠点がこれを超えたら ×N にまとめる
+    aggregate-over: 6         # 同じ地域で、同じ拠点の型・同じ回線・同じオーバーレイの組み合わせの拠点がこれを超えたら ×N にまとめる
+    # 地域の入れ子 (region の parent) は枠の入れ子 (外の枠は破線)。色は、分類の色に収まる最も細かい段の地域
+    nest: true
+    # 横がこれを超えたら折り返す: 地域を組に分け、組ごとに上の列・網の線路・下の列を描く (線路は組ごとに描き直す)。
+    # 組をまたぐ拠点どうしの回線は、両端に「→ 相手」の短い線
+    max-width: 2400
+    # オーバーレイ (IPsec・SD-WAN など) は網の線路の下の点線の線路 (色は palettes.layer.overlay、線は links.tunnel)。
+    # 拠点から点線を下ろす (網の線路と交わっても点は無い)。hub は線路の上の菱形
+    overlay: {bus: true, link: tunnel, hub-mark: diamond}
   site:
     level: 2
     node: device
