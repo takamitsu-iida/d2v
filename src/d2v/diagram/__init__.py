@@ -21,10 +21,11 @@ import yaml
 
 from d2v.diagram.layout import Placement, layout
 from d2v.diagram.metrics import measure, stability
-from d2v.diagram.semantics import SiteGraph, build, site_ids
+from d2v.diagram.semantics import NO_ZONE, SiteGraph, build, restrict, site_ids, zone_overview, zones
 from d2v.diagram.svg import render_svg
 
-__all__ = ["Diagram", "load_notation", "render", "site_ids", "stability", "build", "layout", "measure"]
+__all__ = ["Diagram", "load_notation", "render", "views", "site_ids", "stability", "build", "layout", "measure",
+           "NO_ZONE"]
 
 REQUIRED = ("version", "tiers", "shapes", "palettes", "links", "line-width")
 
@@ -49,11 +50,29 @@ def load_notation(src: str | Path | dict) -> dict:
     return data
 
 
-def render(model: dict, *, notation: dict, site: str | None = None, overlay: dict | None = None,
-           positions: dict | None = None, aggregate: bool = True, title: str | None = None) -> Diagram:
-    """拠点の図を描く。site を省くとモデルの機器すべて。"""
+def views(model: dict, *, notation: dict, site: str | None = None, aggregate: bool = True) -> list[dict]:
+    """描く図の一覧。機器が規約の split.max-nodes を超え、ゾーンが 2 つ以上あれば、ゾーンの概要とゾーンごとの図に分ける。
+    それぞれ {"view": "site"|"zones"|"zone", "zone": …, "key": 保存の名前}。"""
     g = build(model, notation, site=site, aggregate=aggregate)
-    pl = layout(g, positions)
+    mx = int(((notation.get("split") or {}).get("max-nodes")) or 0)
+    base = site or "all"
+    zs = zones(g)
+    if not mx or len(g.nodes) <= mx or len(zs) < 2:
+        return [{"view": "site", "zone": None, "key": base}]
+    return [{"view": "zones", "zone": None, "key": f"{base}.zones"}] + [
+        {"view": "zone", "zone": z, "key": f"{base}.zone.{z}"} for z in zs]
+
+
+def render(model: dict, *, notation: dict, site: str | None = None, overlay: dict | None = None,
+           positions: dict | None = None, aggregate: bool = True, title: str | None = None,
+           view: str = "site", zone: str | None = None) -> Diagram:
+    """拠点の図を描く。site を省くとモデルの機器すべて。view="zones" はゾーンの概要、view="zone" は 1 つのゾーン。"""
+    g = build(model, notation, site=site, aggregate=aggregate)
+    if view == "zones":
+        g = zone_overview(g)
+    elif view == "zone":
+        g = restrict(g, zone or NO_ZONE)
+    pl = layout(g, positions, max_per_row=int(((notation.get("layout") or {}).get("max-per-row")) or 0))
     svg = render_svg(g, pl, notation, overlay=overlay, title=title if title is not None else (site or ""))
     return Diagram(svg=svg, positions=pl.positions, metrics=measure(g, pl), warnings=list(g.warnings),
                    notation_version=str(notation.get("version", "")), graph=g, placement=pl)

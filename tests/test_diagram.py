@@ -90,7 +90,7 @@ def test_overlay_and_legend():
                overlay={"core-sw01": {"status": ["fail"], "note": "FAIL 1 件"}})
     assert 'data-host="core-sw01"' in d.svg and "FAIL 1 件" in d.svg
     assert "✕" in d.svg
-    assert 'data-notation-version="0.1"' in d.svg and "表記の規約 v0.1" in d.svg
+    assert f'data-notation-version="{NOTATION["version"]}"' in d.svg and f"表記の規約 v{NOTATION['version']}" in d.svg
     assert "トンネル" not in d.svg          # 使っていない表現は凡例に出さない
 
 
@@ -142,3 +142,34 @@ def test_no_heavy_imports():
             "if m in sys.modules]; print(bad); sys.exit(1 if bad else 0)")
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_tier_hints_from_notation():
+    n = copy.deepcopy(NOTATION)
+    n["tier-guess"] = {"name-hints": [{"words": ["acc"], "tier": "distribution"}]}
+    d = render(_m("sample_topology_medium.yaml"), notation=n)
+    assert d.graph.nodes["office-acc-01"].tier == "distribution"
+
+
+def test_detour_no_node_hits():
+    d = render(_m("sample_topology_medium.yaml"), notation=NOTATION)
+    assert d.metrics["node_hits"] == 0
+    # 段を飛ばす線 (fw-01 → dmz-sw-01) は中継点を持つ
+    i = next(i for i, lk in enumerate(d.graph.links) if {lk.a, lk.b} == {"fw-01", "dmz-sw-01"})
+    assert len(d.placement.routes[i]) > 2
+
+
+def test_split_by_zone():
+    from d2v.diagram import views
+    m = _m("sample_topology_large.yaml")
+    vs = views(m, notation=NOTATION)
+    assert vs[0]["view"] == "zones" and len(vs) > 2
+    ov = render(m, notation=NOTATION, view="zones")
+    assert all(n.type == "zone" or n.kind == "external" for n in ov.graph.nodes.values())
+    assert 'data-zone="dc-fabric"' in ov.svg
+    z = render(m, notation=NOTATION, view="zone", zone="dc-fabric")
+    stubs = [n for n in z.graph.nodes.values() if n.type == "zone-stub"]
+    assert stubs and all(n.name.startswith("→ ") for n in stubs)
+    assert all(n.zone == "dc-fabric" for n in z.graph.nodes.values() if n.kind == "device")
+    # 小さな図は分けない
+    assert [v["view"] for v in views(_m("sample_topology_medium.yaml"), notation=NOTATION)] == ["site"]

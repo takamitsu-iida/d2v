@@ -132,10 +132,10 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
 
     out: list[str] = []
     # 段の名前 (左)
-    for t, y in pl.rows:
+    for t, y, y_last in pl.rows:
         out.append(f'<text class="tier" x="{pl.origin_x + 12:.1f}" y="{y + 4:.1f}">{_e(g.tier_names.get(t, t))}</text>')
-        out.append(f'<line class="tierline" x1="{pl.origin_x + 12:.1f}" y1="{y + NODE_H / 2 + 14:.1f}" x2="{pl.origin_x + pl.width - 20:.1f}" '
-                   f'y2="{y + NODE_H / 2 + 14:.1f}"/>')
+        out.append(f'<line class="tierline" x1="{pl.origin_x + 12:.1f}" y1="{y_last + NODE_H / 2 + 14:.1f}" x2="{pl.origin_x + pl.width - 20:.1f}" '
+                   f'y2="{y_last + NODE_H / 2 + 14:.1f}"/>')
     if pl.band_box:
         x, y, w, h = pl.band_box
         bname = g.band_names.get(g.bands[0], "") if g.bands else ""
@@ -154,16 +154,14 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
         if not spec.get("width-fixed"):
             used["width"].add(w)
         color = spec.get("color") or neutral["line"]
-        d = (f"M{pts[0][0]:.1f},{pts[0][1]:.1f} " + " ".join(f"L{x:.1f},{y:.1f}" for x, y in pts[1:])) \
-            if len(pts) == 2 else (f"M{pts[0][0]:.1f},{pts[0][1]:.1f} Q{pts[1][0]:.1f},{pts[1][1]:.1f} "
-                                   f"{pts[2][0]:.1f},{pts[2][1]:.1f}")
+        d = f"M{pts[0][0]:.1f},{pts[0][1]:.1f} " + " ".join(f"L{x:.1f},{y:.1f}" for x, y in pts[1:])
         pat = spec.get("pattern", "solid")
         dash = {"dashed": "6 4", "dotted": "1.5 3", "double-dashed": "8 5"}.get(pat, "")
         da = f' stroke-dasharray="{dash}"' if dash else ""
         lid = pl.link_ids.get(i, "")
         tip = f"{lid} {lk.id}: {lk.a} {lk.a_if} — {lk.b} {lk.b_if}".strip()
         if lk.members > 1:
-            tip += f" (LAG ×{lk.members}: {', '.join(lk.source)})"
+            tip += f" ({'LAG ' if kind == 'lag' else ''}×{lk.members}: {', '.join(lk.source[:12])}{' …' if len(lk.source) > 12 else ''})"
         if lk.mbps:
             tip += f" {_bw_text(lk.mbps)}"
         seg = [f'<g class="link" data-link="{_e(lk.id)}" data-kind="{kind}"><title>{_e(tip)}</title>']
@@ -174,12 +172,14 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
             seg.append(f'<path d="{d}" fill="none" stroke="{color}" stroke-width="{w:.1f}"{da}/>')
         mx, my = _mid(pts)
         if kind == "lag":
-            ang = math.degrees(math.atan2(pts[-1][1] - pts[0][1], pts[-1][0] - pts[0][0]))
+            k = (len(pts) - 1) // 2
+            ang = math.degrees(math.atan2(pts[k + 1][1] - pts[k][1], pts[k + 1][0] - pts[k][0]))
             seg.append(f'<ellipse cx="{mx:.1f}" cy="{my:.1f}" rx="5" ry="13" fill="none" stroke="{color}" '
                        f'transform="rotate({ang:.1f} {mx:.1f} {my:.1f})"/>'
                        f'<text class="ll" x="{mx + 10:.1f}" y="{my - 6:.1f}">×{lk.members}</text>')
         unk = (notation.get("line-width-unknown-label") or "?") if lk.mbps is None and kind != "management" else ""
-        seg.append(f'<text class="lid" x="{mx + 8:.1f}" y="{my + 12:.1f}">{_e(lid)}{_e(unk)}</text>')
+        cnt = f" ×{lk.members}" if lk.members > 1 and kind != "lag" else ""
+        seg.append(f'<text class="lid" x="{mx + 8:.1f}" y="{my + 12:.1f}">{_e(lid)}{_e(unk)}{_e(cnt)}</text>')
         # 両端のインタフェース名
         for (x0, y0), (x1, y1), name in ((pts[0], pts[1], lk.a_if), (pts[-1], pts[-2], lk.b_if)):
             if name:
@@ -210,6 +210,8 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
         used["status"].update(stats)
         attrs = (f'data-host="{_e(nid)}"' if n.kind == "device" else
                  f'data-agg="{_e(nid)}"' if n.kind == "aggregate" else f'data-external="{_e(nid)}"')
+        if n.type in ("zone", "zone-stub"):      # 概要・ゾーンの図から、そのゾーンの図へ
+            attrs += f' data-zone="{_e(n.zone)}"'
         tip = [f"{nid}" + (f" ({n.name})" if n.name and n.name != nid else "")]
         if n.type:
             tip.append(f"種類: {n.type}" + (f" / role: {n.role}" if n.role else ""))
@@ -220,7 +222,7 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
         if n.floor:
             tip.append(f"場所: {' '.join(v for v in (n.site, n.building, n.floor) if v)}")
         if n.members:
-            tip.append("まとめ: " + ", ".join(n.members))
+            tip.append("まとめ: " + ", ".join(n.members[:20]) + (f" ほか {len(n.members) - 20}" if len(n.members) > 20 else ""))
         if st.get("note"):
             tip.append(str(st["note"]))
         cy = y + ICON_CY
@@ -278,14 +280,21 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
 
 
 def _mid(pts: list[tuple[float, float]]) -> tuple[float, float]:
-    if len(pts) == 3:   # 2 次ベジェの t=0.5
-        return ((pts[0][0] + 2 * pts[1][0] + pts[2][0]) / 4, (pts[0][1] + 2 * pts[1][1] + pts[2][1]) / 4)
-    return ((pts[0][0] + pts[-1][0]) / 2, (pts[0][1] + pts[-1][1]) / 2)
+    """折れ線の長さの真ん中の点。"""
+    seg = [((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5 for a, b in zip(pts, pts[1:])]
+    half, acc = sum(seg) / 2, 0.0
+    for (a, b), L in zip(zip(pts, pts[1:]), seg):
+        if acc + L >= half and L > 0:
+            t = (half - acc) / L
+            return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+        acc += L
+    return pts[0]
 
 
 _SHAPE_NAMES = {"router": "ルータ", "switch": "スイッチ", "firewall": "ファイアウォール", "load-balancer": "ロードバランサ",
                 "server": "サーバー", "host": "端末", "unknown": "種類なし", "carrier-network": "キャリアの網",
-                "internet": "インターネット", "site": "拠点", "l3": "L3 スイッチ (印)"}
+                "internet": "インターネット", "site": "拠点", "l3": "L3 スイッチ (印)",
+                "zone": "ゾーン (×機器の数)", "zone-stub": "外のゾーンへ"}
 _LINK_NAMES = {"physical": "物理", "lag": "LAG", "wan-primary": "回線 (主)", "wan-backup": "回線 (予備)",
                "tunnel": "トンネル", "management": "管理"}
 _STATUS_NAMES = {"fail": "FAIL", "warn": "WARN", "guessed": "推測", "added": "追加", "removed": "削除",

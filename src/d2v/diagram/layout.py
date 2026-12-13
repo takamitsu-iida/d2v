@@ -32,7 +32,7 @@ ICON_CY = -12         # ノードの中心からアイコンの中心まで
 class Placement:
     pos: dict[str, tuple[float, float]]                 # ノードの中心
     routes: dict[int, list[tuple[float, float]]]        # links の添え字 → 折れ点
-    rows: list[tuple[str, float]]                       # (段の ID, y)
+    rows: list[tuple[str, float, float]]                # (段の ID, 最初の行の y, 最後の行の y)
     band_box: tuple[float, float, float, float] | None  # 管理の帯 (x, y, w, h)
     width: float
     height: float
@@ -59,7 +59,7 @@ def _blocks(row: list[str], pair_of: dict[str, str]) -> list[list[str]]:
     return out
 
 
-def layout(g: SiteGraph, positions: dict[str, Any] | None = None) -> Placement:
+def layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_row: int = 0) -> Placement:
     saved = (positions or {}).get("nodes") or {}
     pair_of: dict[str, str] = {}
     for a, b in g.pairs:
@@ -124,12 +124,29 @@ def layout(g: SiteGraph, positions: dict[str, Any] | None = None) -> Placement:
     for t in order:
         rows[t] = [nid for b in _blocks(rows[t], pair_of) for nid in b]
 
+    # 長い段は折り返す (規約の layout.max-per-row)。組は折り返しで分けない
+    lines: list[tuple[str, list[str]]] = []
+    for t in order:
+        ids = rows[t]
+        if max_per_row and len(ids) > max_per_row:
+            chunk: list[str] = []
+            for blk in _blocks(ids, pair_of):
+                if chunk and len(chunk) + len(blk) > max_per_row:
+                    lines.append((t, chunk))
+                    chunk = []
+                chunk += blk
+            if chunk:
+                lines.append((t, chunk))
+        else:
+            lines.append((t, ids))
+
     # 座標: 段ごとに左から詰め、上の段の相手の真下に寄せる
     pos: dict[str, tuple[float, float]] = {}
     step = NODE_W + GAP_X
-    for ri, t in enumerate(order):
+    row_y: dict[str, list[float]] = {}
+    for ri, (t, ids) in enumerate(lines):
         y = MARGIN + 30 + ri * ROW_H + NODE_H / 2
-        ids = rows[t]
+        row_y.setdefault(t, []).append(y)
         want = []
         for nid in ids:
             ups = [pos[v][0] for v in adj[nid] if v in pos]
@@ -185,14 +202,14 @@ def layout(g: SiteGraph, positions: dict[str, Any] | None = None) -> Placement:
         maxy = max(maxy, MARGIN + bh)
 
     if saved:
-        pos = _keep_saved(g, pos, saved, adj)
+        pos = _keep_saved(g, pos, saved, adj, row_y)
         maxx = max(maxx, max(x for x, _ in pos.values()) + NODE_W / 2 + (32 if band_box else 0))
         maxy = max(maxy, max(y for _, y in pos.values()) + NODE_H / 2)
-    routes = _routes(g, pos)
+    routes = _detour(_routes(g, pos), pos, g)
     short, lids = _ids(g, positions)
     ox = min(0.0, min((x for x, _ in pos.values()), default=0.0) - NODE_W / 2 - MARGIN - LABEL_W)
     out = Placement(pos=pos, routes=routes,
-                    rows=[(t, MARGIN + 30 + i * ROW_H + NODE_H / 2) for i, t in enumerate(order)],
+                    rows=[(t, ys[0], ys[-1]) for t, ys in row_y.items()],
                     band_box=band_box, width=maxx + MARGIN - ox, height=maxy + MARGIN, origin_x=ox,
                     short_ids=short, link_ids=lids)
     out.positions = {
@@ -206,14 +223,16 @@ def layout(g: SiteGraph, positions: dict[str, Any] | None = None) -> Placement:
 
 
 def _keep_saved(g: SiteGraph, pos: dict[str, tuple[float, float]], saved: dict[str, Any],
-                adj: dict[str, set[str]]) -> dict[str, tuple[float, float]]:
+                adj: dict[str, set[str]], row_y: dict[str, list[float]] | None = None) -> dict[str, tuple[float, float]]:
     """保存した位置のある機器はその位置のまま (段が変わったときは y だけ新しい段)。
     新しい機器は、同じ段の空いている所のうち、相手の x に最も近い所に置く。"""
     out: dict[str, tuple[float, float]] = {}
     for nid, (x, y) in pos.items():
         s = saved.get(nid)
         if s:
-            out[nid] = (float(s["x"]), float(s["y"]) if s.get("pinned") else y)
+            ys = (row_y or {}).get(g.nodes[nid].tier) or []
+            same_tier = any(abs(float(s["y"]) - v) < 1 for v in ys)     # 段が変わっていなければ y も前のまま
+            out[nid] = (float(s["x"]), float(s["y"]) if s.get("pinned") or same_tier else y)
     step = NODE_W + GAP_X
     for nid in sorted((n for n in pos if n not in out), key=natural_key):
         y = pos[nid][1]
@@ -268,6 +287,48 @@ def _routes(g: SiteGraph, pos: dict[str, tuple[float, float]]) -> dict[int, list
             return (attach[(i, nid)], y)
         routes[i] = [pt(a, sa), pt(b, sb)]
     return routes
+
+
+def _detour(routes: dict[int, list[tuple[float, float]]], pos: dict[str, tuple[float, float]],
+            g: SiteGraph) -> dict[int, list[tuple[float, float]]]:
+    """段を飛ばす線が、間の段の機器の上を通らないようにする。間の段ごとに、線がその段の機器の箱に
+    当たるなら、その段の機器の間の隙間 (か段の両端の外) のうち、線に最も近い所を通る中継点を足す。"""
+    rows: dict[float, list[float]] = {}
+    for nid, (x, y) in pos.items():
+        if not g.nodes[nid].band:
+            rows.setdefault(round(y, 1), []).append(x)
+    ys = sorted(rows)
+    half = NODE_W / 2 - 18          # 箱のうち線が当たると困る幅 (アイコンと文字)
+    out: dict[int, list[tuple[float, float]]] = {}
+    for i, pts in routes.items():
+        if len(pts) != 2:
+            out[i] = pts
+            continue
+        (x1, y1), (x2, y2) = pts
+        if abs(y2 - y1) < 1:
+            out[i] = pts
+            continue
+        lo, hi = (y1, y2) if y1 < y2 else (y2, y1)
+        mids = [y for y in ys if lo + NODE_H / 2 < y < hi - NODE_H / 2]
+        if y1 > y2:
+            mids.reverse()
+        path = [pts[0]]
+        cx, cy = x1, y1
+        for k, y in enumerate(mids):
+            # 今の点から終点へまっすぐ引いたときの、この段での x
+            t = (y - cy) / (y2 - cy) if abs(y2 - cy) > 1e-6 else 0.0
+            x = cx + (x2 - cx) * t
+            xs = sorted(rows[y])
+            if all(abs(x - nx) >= half for nx in xs):
+                continue
+            gaps = [xs[0] - NODE_W / 2 - 12, xs[-1] + NODE_W / 2 + 12]
+            gaps += [(a + b) / 2 for a, b in zip(xs, xs[1:])]
+            gx = min(gaps, key=lambda v: (abs(v - x), v))
+            path.append((gx, y))
+            cx, cy = gx, y
+        path.append(pts[1])
+        out[i] = path
+    return out
 
 
 def _ids(g: SiteGraph, positions: dict[str, Any] | None) -> tuple[dict[str, str], dict[int, str]]:

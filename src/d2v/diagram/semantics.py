@@ -150,7 +150,7 @@ def build(model: _D, notation: _D, *, site: str | None = None, aggregate: bool =
     links = _links(nm, pl, dev_map, nodes, site)
 
     # role の無いスイッチ・ルータなどの段
-    _infer_tiers(nodes, links, tiers, fallback, warnings)
+    _infer_tiers(nodes, links, tiers, fallback, warnings, _hints(notation))
 
     pairs = _pairs(nm, nodes, links, tiers)
     g = SiteGraph(nodes=nodes, links=links, pairs=pairs, tiers=tiers, tier_names=tier_names,
@@ -224,8 +224,21 @@ def _links(nm: _D, pl: _D, dev_map: dict[str, _D], nodes: dict[str, Node], site:
     return singles
 
 
+def _hints(notation: _D) -> list[tuple[re.Pattern, str]]:
+    """規約の tier-guess.name-hints (v0.2)。無ければ同じ中身の既定。"""
+    rows = (notation.get("tier-guess") or {}).get("name-hints")
+    if not rows:
+        return _NAME_HINTS
+    out = []
+    for h in rows:
+        words = "|".join(re.escape(str(w)) for w in h.get("words") or [])
+        if words and h.get("tier"):
+            out.append((re.compile(rf"(^|[^a-z])({words})(\d*)([^a-z]|$)", re.I), str(h["tier"])))
+    return out
+
+
 def _infer_tiers(nodes: dict[str, Node], links: list[Link], tiers: list[str], fallback: _D,
-                 warnings: list[str]) -> None:
+                 warnings: list[str], hints: list[tuple[re.Pattern, str]] | None = None) -> None:
     adj: dict[str, set[str]] = defaultdict(set)
     for lk in links:
         if lk.kind != "management":
@@ -245,7 +258,7 @@ def _infer_tiers(nodes: dict[str, Node], links: list[Link], tiers: list[str], fa
     # 名前の慣習 (core・spine・dist・acc・leaf など) が分かるものは名前から (推測の印は付ける)
     by_name = []
     for n in open_sw:
-        t = _tier_from_name(n.id + " " + n.name)
+        t = _tier_from_name(n.id + " " + n.name, hints)
         if t:
             n.tier, n.guessed = t, True
             by_name.append(n)
@@ -291,8 +304,8 @@ _NAME_HINTS = [(re.compile(r"(^|[^a-z])(core|spine|cr)([^a-z]|$)", re.I), "core"
                (re.compile(r"(^|[^a-z])(acc|access|leaf|edge-sw|floor\d*|fl\d+)([^a-z]|$)", re.I), "access")]
 
 
-def _tier_from_name(text: str) -> str:
-    for pat, tier in _NAME_HINTS:
+def _tier_from_name(text: str, hints: list[tuple[re.Pattern, str]] | None = None) -> str:
+    for pat, tier in hints or _NAME_HINTS:
         if pat.search(text):
             return tier
     return ""
@@ -389,3 +402,101 @@ def _aggregate(g: SiteGraph, rule: _D) -> None:
         for i in ids:
             del g.nodes[i]
     g.links.sort(key=lambda x: natural_key(x.id))
+
+
+# ---------------------------------------------------------------------------
+# 大きな図の分割 (規約 v0.2 の split): ゾーンの概要と、ゾーンごとの図
+
+NO_ZONE = "(ゾーンなし)"
+
+
+def zones(g: SiteGraph) -> list[str]:
+    """図の機器のゾーン (段の上から順。同じ段の中は名前の自然な順)。ゾーンの無い機器があれば NO_ZONE も。"""
+    first: dict[str, int] = {}
+    for n in g.nodes.values():
+        if n.kind == "external":
+            continue
+        z = n.zone or NO_ZONE
+        ti = g.tiers.index(n.tier) if n.tier in g.tiers else len(g.tiers)
+        first[z] = min(first.get(z, ti), ti)
+    return sorted(first, key=lambda z: (first[z], natural_key(z)))
+
+
+def restrict(g: SiteGraph, zone: str) -> SiteGraph:
+    """1 つのゾーンの図。ゾーンの外の相手は、相手のゾーンと段ごとに 1 つの印 (→ ゾーン名) にまとめる。"""
+    inside = {nid for nid, n in g.nodes.items() if n.kind != "external" and (n.zone or NO_ZONE) == zone}
+    nodes: dict[str, Node] = {nid: g.nodes[nid] for nid in inside}
+    links: list[Link] = []
+    stub_links: dict[tuple[str, str], Link] = {}
+    for lk in g.links:
+        ia, ib = lk.a in inside, lk.b in inside
+        if ia and ib:
+            links.append(lk)
+            continue
+        if not (ia or ib):
+            continue
+        me, other = (lk.a, lk.b) if ia else (lk.b, lk.a)
+        o = g.nodes[other]
+        if o.kind == "external":        # キャリアの網・相手の拠点はそのまま
+            nodes[other] = o
+            links.append(lk)
+            continue
+        oz = o.zone or NO_ZONE
+        sid = f"zone:{oz}@{o.tier or o.band}"
+        if sid not in nodes:
+            nodes[sid] = Node(id=sid, name=f"→ {oz}", kind="external", type="zone-stub", tier=o.tier,
+                              band=o.band, zone=oz)
+        key = (me, sid)
+        if key in stub_links:            # 同じ機器から同じ印へは 1 本 (本数は members に)
+            stub_links[key].members += 1
+            stub_links[key].source.append(lk.id)
+            continue
+        nl = Link(id=f"{lk.id}", a=me if ia else sid, b=sid if ia else me,
+                  a_if=lk.a_if if ia else "", b_if="" if ia else lk.b_if, kind=lk.kind, mbps=lk.mbps,
+                  members=1, source=[lk.id])
+        stub_links[key] = nl
+        links.append(nl)
+    for lk in links:                    # 印へまとめた線は LAG ではないので、本数は名前で出す
+        if lk.members > 1 and lk.kind != "lag":
+            lk.kind = "physical"
+    pairs = [(a, b) for a, b in g.pairs if a in inside and b in inside]
+    return SiteGraph(nodes=nodes, links=sorted(links, key=lambda x: natural_key(x.id)), pairs=pairs,
+                     tiers=g.tiers, tier_names=g.tier_names, bands=g.bands, band_names=g.band_names,
+                     warnings=list(g.warnings))
+
+
+def zone_overview(g: SiteGraph) -> SiteGraph:
+    """ゾーンを 1 つのノードにした概要の図。段はゾーンの中で最も上の段、線はゾーンの間の接続の本数。"""
+    zs = zones(g)
+    member: dict[str, str] = {}
+    nodes: dict[str, Node] = {}
+    for z in zs:
+        ms = [n for n in g.nodes.values() if n.kind != "external" and (n.zone or NO_ZONE) == z]
+        top = min(ms, key=lambda n: (g.tiers.index(n.tier) if n.tier in g.tiers else 99))
+        cnt = sum(len(n.members) or 1 for n in ms)
+        zid = f"zone:{z}"
+        nodes[zid] = Node(id=zid, name=f"{z} ×{cnt}", kind="aggregate", type="zone", tier=top.tier,
+                          band=top.band if all(n.band for n in ms) else "", zone=z,
+                          members=sorted((n.id for n in ms), key=natural_key))
+        for n in ms:
+            member[n.id] = zid
+    for n in g.nodes.values():
+        if n.kind == "external":
+            nodes[n.id] = n
+            member[n.id] = n.id
+    agg: dict[tuple[str, str], Link] = {}
+    for lk in g.links:
+        a, b = member.get(lk.a), member.get(lk.b)
+        if not a or not b or a == b:
+            continue
+        key = tuple(sorted([a, b]))
+        if key not in agg:
+            agg[key] = Link(id=f"{key[0]}__{key[1]}", a=key[0], b=key[1], kind=lk.kind if lk.kind.startswith("wan") else
+                            ("management" if lk.kind == "management" else "physical"), mbps=lk.mbps, members=0, source=[])
+        x = agg[key]
+        x.members += lk.members
+        x.source.append(lk.id)
+        x.mbps = (x.mbps or 0) + (lk.mbps or 0) if lk.mbps and x.mbps is not None else None
+    return SiteGraph(nodes=nodes, links=sorted(agg.values(), key=lambda x: natural_key(x.id)), pairs=[],
+                     tiers=g.tiers, tier_names=g.tier_names, bands=g.bands, band_names=g.band_names,
+                     warnings=list(g.warnings))

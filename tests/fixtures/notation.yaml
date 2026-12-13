@@ -6,10 +6,21 @@
 # - 社内標準なので、変更と承認は人が行う (approved_by に人の名前。claude は使えない)
 # - 置き場 (d2v か資産のリポジトリか) は design.md の 11 章で決める。決まるまで設計書の隣に置く
 
-version: "0.1"
-status: approved            # draft | approved
-approved_by: 飯田
-approved_on: "2026-12-13"
+version: "0.2"
+status: draft            # draft | approved
+approved_by: null
+approved_on: null
+# 承認した版の記録 (新しい版の承認を待つ間も、前の版がいつ誰に承認されたかを残す)
+approved_versions:
+  - {version: "0.1", by: 飯田, date: "2026-12-13"}
+# v0.2 の案 (2026-12-13): 段階 2 の試行で分かったことを入れた。試行錯誤の段階なので承認を待たずに使う
+#   - role の無いスイッチの段は名前・接続から推測する (tier-guess)
+#   - 冗長の組の決め手を強い順に並べる (redundancy.rules)
+#   - 短い ID に置き換えた機器は元の ID も並べる (ids.show-original)
+#   - 大きな図はゾーンの概要とゾーンごとの図に分ける (split)。形に zone・zone-stub を足す
+#   - 段を飛ばす線は間の段の機器の間を通す (links-routing)
+#   - 凡例は左下 (図の幅に合わせて折り返す)
+#   - 長い段は同じ段の中で折り返す (layout.max-per-row)
 
 # ---------------------------------------------------------------------------
 # 原則: 一つの表現の手段には一つの意味だけを割り当てる
@@ -69,15 +80,32 @@ tier-fallback:
   load-balancer: service
   server: endpoint
   host: endpoint
-# それでも決まらない機器は接続から推測する。推測した段は図の上で印 (badge: guessed) を付け、
-# 一覧で「推測」と出す
+# role の無いスイッチ (v0.2): tier-fallback の switch より先に、名前、だめなら接続から推測する。
+# 推測した段は図の上で印 (badge: guessed) を付け、一覧で「推測」と出す
+tier-guess:
+  name-hints:              # 機器の ID と名前に、単語として含まれれば (大文字小文字を区別しない)
+    - {words: [core, spine, cr], tier: core}
+    - {words: [dist, distribution, agg, aggr], tier: distribution}
+    - {words: [acc, access, leaf, edge-sw, floor, fl], tier: access}
+  by-connection: >-
+    コアより上の段の機器からの接続の段数を測り、下の段にスイッチがあるものは、最も浅いものをコア、残りをディストリビューション。
+    下の段にスイッチが無いものはアクセス
 tier-guess-badge: guessed
 
 # ---------------------------------------------------------------------------
 # 冗長の組
 # ---------------------------------------------------------------------------
 redundancy:
-  pair-rule: 同じ段・同じ役割で、同じ相手 (上下の段) につながる 2 台を組とする。MLAG の peer、HSRP / VRRP の同じグループも組
+  pair-rule: 次の決め手を強い順に当てはめ、1 台は 1 つの組にだけ入る (v0.2)
+  rules:
+    - {id: mlag, text: MLAG の peer}
+    - {id: fhrp, text: HSRP / VRRP の同じ仮想 IP を持つ 2 台}
+    - {id: linked, text: 同じ段・種類・役割で、互いにつながり、ほかの相手も共有する 2 台}
+    - {id: same-neighbors, text: アクセスより上の段で、同じ段・種類・役割で、互いを除く相手がまったく同じなのがちょうど 2 台}
+    - {id: name-number, text: アクセスより上の段で、同じ段・種類・役割で、名前の末尾の番号だけが違うのがちょうど 2 台}
+  not-pair: >-
+    アクセスの段の兄弟 (同じディストリビューション・コアにつながるアクセススイッチ) は、相手が同じでも組にしない
+    (冗長ではなく、別のフロア・別の席を受け持つことが多いため)
   order: 組の中は device-id の自然な順 (数字は数として比べる)。先が A 系 (左)、後が B 系 (右)
   override: モデルの design-note ではなく、位置の保存 (design.md 6.4) で人が入れ替えたものを優先する
   circuit: 回線は role の primary を A 系 (左)、backup を B 系 (右)
@@ -99,6 +127,8 @@ shapes:
   site:            {shape: house,       note: 段 1 の拠点}
   site-type:       {shape: rect,        stacked: true,       note: 段 0 の拠点の型。重ねた箱に ×N}
   aggregate:       {stacked: true,      note: まとめた機器はもとの形を重ねて ×N}
+  zone:            {shape: rect,        stacked: true,       note: ゾーンの概要の図の 1 つのゾーン。名前に ×機器の数 (v0.2)}
+  zone-stub:       {shape: rect-small,  dashed: true,        note: ゾーンの図で、外のゾーンへの印。名前は → ゾーン名 (v0.2)}
 
 # L3 スイッチ (switch で L3 のインタフェースがある) は形を変えず、印 l3 を足す
 shape-marks:
@@ -175,6 +205,10 @@ line-width:
   - {min-mbps: 400000, width: 7}
 line-width-unknown-label: "?"
 
+# 段を飛ばす線 (v0.2): 間の段の機器の箱に当たるときは、その段の機器の間の隙間 (か段の外) を通る中継点を足す
+links-routing:
+  detour: true
+
 # VLAN は線にしない (ShowNet 式)。インタフェースの端に印を付ける (段 3 と L2 の図だけ)
 vlan-marks:
   access:  {glyph: filled-circle, label: "{vlan}"}
@@ -189,6 +223,7 @@ ids:
   link: "L{n:03d}"          # 図の範囲ごとに、connection-id の順で振り、保存する
   circuit: circuit-id
   max-length: 12
+  show-original: true       # 短い ID に置き換えた機器は、短い ID と元の ID を並べる (v0.2)
 
 # ---------------------------------------------------------------------------
 # まとめ (×N)
@@ -242,6 +277,16 @@ views:
     color: status
     note: 点検のずれ。ずれていないものは灰色
 
+# 大きな図の分割 (v0.2): 1 枚の機器 (まとめた後) が max-nodes を超え、ゾーンが 2 つ以上あれば、
+# ゾーンの概要 (ゾーンを 1 つのノードに、線はゾーンの間の接続の本数) と、ゾーンごとの図に分ける
+split:
+  max-nodes: 40
+  by: zone
+
+# 長い段の折り返し (v0.2): 1 つの段の機器が max-per-row を超えたら、同じ段の中で行を折り返す (組は分けない)
+layout:
+  max-per-row: 12
+
 # ---------------------------------------------------------------------------
 # 2.5D (design.md 6.5)
 # ---------------------------------------------------------------------------
@@ -266,5 +311,5 @@ text:
 legend:
   always: true
   only-used: true            # 図で使った表現だけを出す
-  place: bottom-right
+  place: bottom-left         # v0.2: 図の幅に合わせて折り返すので左下
   show-version: true         # "表記の規約 v{version}"

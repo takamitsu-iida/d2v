@@ -33,12 +33,12 @@ def measure(g: SiteGraph, pl: Placement) -> dict[str, Any]:
         if pos[hi.id][1] >= pos[lo.id][1]:
             tier_viol += 1
     pair_viol = sum(1 for a, b in g.pairs if a in pos and b in pos and pos[a][0] >= pos[b][0])
-    segs = [(i, pl.routes[i][0], pl.routes[i][-1]) for i in pl.routes]
+    segs = [(i, a, b) for i, pts in pl.routes.items() for a, b in zip(pts, pts[1:])]
     crossings = 0
     for k, (i, a1, a2) in enumerate(segs):
         for j, b1, b2 in segs[k + 1:]:
             la, lb = g.links[i], g.links[j]
-            if {la.a, la.b} & {lb.a, lb.b}:
+            if i == j or {la.a, la.b} & {lb.a, lb.b}:
                 continue
             if _cross(a1, a2, b1, b2):
                 crossings += 1
@@ -52,16 +52,20 @@ def measure(g: SiteGraph, pl: Placement) -> dict[str, Any]:
     hits = 0
     for i, pts in pl.routes.items():
         lk = g.links[i]
-        (x1, y1), (x2, y2) = pts[0], pts[-1]
         for nid, (x, y) in pos.items():
             if nid in (lk.a, lk.b):
                 continue
-            for t in (k / 20 for k in range(1, 20)):
-                px, py = x1 + (x2 - x1) * t, y1 + (y2 - y1) * t
-                if abs(px - x) < NODE_W / 2 - 30 and abs(py - y) < NODE_H / 2 - 8:
-                    hits += 1
+            hit = False
+            for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
+                for t in (k / 20 for k in range(0, 21)):
+                    px, py = x1 + (x2 - x1) * t, y1 + (y2 - y1) * t
+                    if abs(px - x) < NODE_W / 2 - 30 and abs(py - y) < NODE_H / 2 - 8:
+                        hit = True
+                        break
+                if hit:
                     break
-    length = sum(((p[-1][0] - p[0][0]) ** 2 + (p[-1][1] - p[0][1]) ** 2) ** 0.5 for p in pl.routes.values())
+            hits += hit
+    length = sum(((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5 for p in pl.routes.values() for a, b in zip(p, p[1:]))
     return {"nodes": len(g.nodes), "links": len(g.links), "tier_violations": tier_viol,
             "pair_violations": pair_viol, "crossings": crossings, "overlaps": overlaps, "node_hits": hits,
             "link_length": round(length, 1), "guessed": sum(1 for n in g.nodes.values() if n.guessed)}
