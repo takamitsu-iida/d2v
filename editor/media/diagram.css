@@ -7,5 +7,5 @@ body { padding: 0; margin: 0; font-family: var(--vscode-font-family); color: var
 #diagram { padding: 8px; background: #fff; }   /* 規約の色は白地で決めてある */
 .hint { color: #666; font-size: 13px; }
 .d2v-click { cursor: pointer; }
-.d2v-focus > rect, .d2v-focus > path, .d2v-focus > ellipse, .d2v-focus > polygon {
-  stroke: #e8a200 !important; stroke-width: 4px !important; }
+/* カーソルの機器: 色は規約が意味に使うので変えず、アイコンの周りを光らせる */
+.d2v-focus .icon { filter: drop-shadow(0 0 3px #e8a200) drop-shadow(0 0 3px #e8a200); }
