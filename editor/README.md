@@ -5,6 +5,53 @@
 レンダリングは d2v の**決定論経路（LLM 不使用）**を使うため、編集のたびに即時・
 無料で再描画されます。
 
+## 構成図のプレビュー (新しい方、2026-12-13)
+
+決定論の構成図 (`d2v.diagram`。表記の規約・拠点・レイヤー・構想・広域) をカーソルに合わせて描くパネルです。
+下の「フォーカスプレビュー」(Graphviz の経路) とは別のパネルで、両方使えます。
+
+- カーソルの場所で図が変わります: 機器 → 機器の周り、接続 → 1 つ目の端の周り (両端を強調)、
+  layer2-layer / layer3-layer の項目 → 機器の周りに L2 / L3 / routing のレイヤー、
+  `sites/site` → その拠点の図、`sites/site-type` → 構想の図、`sites` の region・circuit・overlay → 広域の図
+- 図の機器・拠点・拠点の型・回線をクリックすると、その定義の行へ移ります (型紙から作った機器は拠点の行へ)
+- レイヤーを選ぶ (カーソルに任せる / なし / l2・l3・routing・vrf:…)、「図を固定」でカーソルを動かしても図を変えない
+- 編集の途中で YAML が読めないときは前の図のまま
+
+### サーバー
+
+依存は PyYAML だけの軽いサーバーです (LLM・Graphviz・FastAPI は要りません)。
+
+```bash
+python -m d2v.diagram.serve --notation /path/to/configbrain2/docs/diagram/notation.yaml   # 既定 http://127.0.0.1:8001
+```
+
+コマンドパレットの「d2v: 構成図のサーバーを起動」でも起動できます (`d2v.diagramServerCommand`・`d2v.diagramServerCwd`)。
+フルの `python main.py serve` にも同じ `/api/diagram/preview` があるので、`d2v.diagramServerUrl` をそちらに向けてもかまいません。
+その場合は `d2v.notationPath` で表記の規約を渡します。
+
+### 拠点の型紙
+
+拠点の型紙 (`site-type/template`) の展開は d2v ではしません。展開するコマンドを `d2v.expandCommand` に書くと、
+本文 (保存前のもの) を標準入力に渡して呼び、返ってきた展開済みのモデルで描きます。configbrain なら:
+
+```json
+"d2v.expandCommand": "/path/to/configbrain2/cb model expand - --json --base-dir ${fileDirname}",
+"d2v.notationPath": "/path/to/configbrain2/docs/diagram/notation.yaml"
+```
+
+型紙を使えない (値が無い・食い違い) ときや、手で書いた拠点と型紙の差は「問題」パネルに拠点の行で出ます。
+書かなければ、型紙の拠点は「機器がありません」と出ます。
+
+| 設定 | 既定 | 中身 |
+|---|---|---|
+| `d2v.diagramServerUrl` | `http://127.0.0.1:8001` | 構成図のサーバー |
+| `d2v.notationPath` | (空) | 表記の規約。空ならサーバーの `--notation` |
+| `d2v.expandCommand` | (空) | 型紙を展開するコマンド (`${workspaceFolder}`・`${file}`・`${fileDirname}` が使える) |
+| `d2v.expandCwd` | (空 = `${workspaceFolder}`) | 展開のコマンドを実行するフォルダ |
+| `d2v.expandTimeoutMs` | 15000 | 展開を打ち切るまで |
+
+開くのは「d2v: 構成図のプレビューを開く」(Mac は Cmd+Alt+G、ほかは Ctrl+Alt+G) かエディタ右上のボタンです。
+
 ## 仕組み
 
 ```

@@ -1,0 +1,11 @@
+body { padding: 0; margin: 0; font-family: var(--vscode-font-family); color: var(--vscode-foreground); }
+#toolbar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 6px 8px;
+  border-bottom: 1px solid var(--vscode-panel-border); font-size: 12px; }
+#view { font-weight: bold; }
+#status { padding: 4px 8px; font-size: 12px; color: var(--vscode-descriptionForeground); min-height: 1.2em; }
+#status.error { color: var(--vscode-errorForeground); }
+#diagram { padding: 8px; background: #fff; }   /* 規約の色は白地で決めてある */
+.hint { color: #666; font-size: 13px; }
+.d2v-click { cursor: pointer; }
+.d2v-focus > rect, .d2v-focus > path, .d2v-focus > ellipse, .d2v-focus > polygon {
+  stroke: #e8a200 !important; stroke-width: 4px !important; }

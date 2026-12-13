@@ -1,7 +1,7 @@
 {
   "name": "d2v-focus-preview",
   "displayName": "d2v Focus Preview",
-  "description": "iida-network-model YAML を編集中、カーソル位置のノード周辺の構成図をライブプレビューします。",
+  "description": "iida-network-model YAML を編集中、カーソル位置の構成図 (機器の周り・拠点・構想・広域) をライブプレビューします。",
   "version": "0.1.0",
   "publisher": "d2v",
   "private": true,
@@ -14,11 +14,23 @@
     "Other"
   ],
   "activationEvents": [
-    "onLanguage:yaml"
+    "onLanguage:yaml",
+    "onCommand:d2v.openDiagramPreview",
+    "onCommand:d2v.startDiagramServer"
   ],
   "main": "./out/extension.js",
   "contributes": {
     "commands": [
+      {
+        "command": "d2v.openDiagramPreview",
+        "title": "d2v: 構成図のプレビューを開く",
+        "category": "d2v"
+      },
+      {
+        "command": "d2v.startDiagramServer",
+        "title": "d2v: 構成図のサーバーを起動",
+        "category": "d2v"
+      },
       {
         "command": "d2v.openFocusPreview",
         "title": "d2v: フォーカスプレビューを開く",
@@ -47,6 +59,11 @@
     ],
     "menus": {
       "editor/title": [
+        {
+          "command": "d2v.openDiagramPreview",
+          "when": "editorLangId == yaml",
+          "group": "navigation"
+        },
         {
           "command": "d2v.openFocusPreview",
           "when": "editorLangId == yaml",
@@ -121,6 +138,42 @@
           "type": "boolean",
           "default": false,
           "description": "topology YAML をアクティブにしたとき自動でフォーカスプレビューを開く。"
+        },
+        "d2v.diagramServerUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:8001",
+          "description": "構成図のプレビューのサーバー (`python -m d2v.diagram.serve`)。フルの `python main.py serve` でもよい (同じ /api/diagram/preview)。"
+        },
+        "d2v.diagramServerCommand": {
+          "type": "string",
+          "default": "uv run python -m d2v.diagram.serve",
+          "description": "「d2v: 構成図のサーバーを起動」で実行するコマンド (--port と --notation は付け足す)。"
+        },
+        "d2v.diagramServerCwd": {
+          "type": "string",
+          "default": "",
+          "description": "構成図のサーバーを起動するフォルダ (d2v のリポジトリ)。${workspaceFolder} が使える。空なら端末の既定。"
+        },
+        "d2v.notationPath": {
+          "type": "string",
+          "default": "",
+          "description": "表記の規約 notation.yaml の場所 (例: configbrain2 の docs/diagram/notation.yaml)。${workspaceFolder} が使える。空ならサーバーの --notation。"
+        },
+        "d2v.expandCommand": {
+          "type": "string",
+          "default": "",
+          "description": "拠点の型紙を展開するコマンド。本文を標準入力に渡し、JSON ({model, issues}) を受け取る。例: `/path/to/configbrain2/cb model expand - --json --base-dir ${fileDirname}`。空なら展開しない (型紙の拠点は機器なしと出る)。"
+        },
+        "d2v.expandCwd": {
+          "type": "string",
+          "default": "",
+          "description": "展開のコマンドを実行するフォルダ。空なら ${workspaceFolder}。"
+        },
+        "d2v.expandTimeoutMs": {
+          "type": "integer",
+          "default": 15000,
+          "minimum": 1000,
+          "description": "展開のコマンドを打ち切るまでの時間 (ミリ秒)。"
         }
       }
     },
@@ -129,6 +182,12 @@
         "command": "d2v.openFocusPreview",
         "key": "ctrl+alt+d",
         "mac": "cmd+alt+d",
+        "when": "editorLangId == yaml"
+      },
+      {
+        "command": "d2v.openDiagramPreview",
+        "key": "ctrl+alt+g",
+        "mac": "cmd+alt+g",
         "when": "editorLangId == yaml"
       }
     ]

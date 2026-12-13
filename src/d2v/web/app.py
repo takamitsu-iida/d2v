@@ -314,6 +314,30 @@ def lint_topology(req: LintRequest) -> dict:
     return LintHandler().handle(model, text, req.strict)
 
 
+class DiagramPreviewRequest(BaseModel):
+    """決定論の構成図 (d2v.diagram) のプレビュー。軽いサーバー python -m d2v.diagram.serve と同じ形。"""
+
+    yaml_text: str
+    line: int | None = Field(None, ge=1)
+    model: dict | None = None
+    view: str | None = None
+    device: str | None = None
+    site: str | None = None
+    layer: str | None = None
+    notation: str | None = None
+
+
+@app.post("/api/diagram/preview")
+def diagram_preview(req: DiagramPreviewRequest) -> dict:
+    """カーソルの場所の図 (機器の周り・拠点・構想・広域) を返す (d2v/diagram/preview.py)。"""
+    from d2v.diagram import serve as dserve
+
+    code, body = dserve.handle(req.model_dump(), None)
+    if code != 200:
+        raise HTTPException(code, body.get("message"))
+    return body
+
+
 @app.get("/api/jobs")
 def list_jobs() -> dict:
     """全ジョブの要約を新しい順で返す（履歴一覧用）。"""

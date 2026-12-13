@@ -581,3 +581,16 @@ def test_report_path_traversal_returns_400():
 def test_report_bad_yaml_text_returns_400():
     r = client.post("/api/report", json={"source": "text", "yaml_text": "not: valid: yaml: schema"})
     assert r.status_code == 400
+
+
+def test_diagram_preview_endpoint():
+    """フルのサーバーにも軽いサーバーと同じ /api/diagram/preview (d2v.diagram.preview)。"""
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    text = (root / "yang" / "examples" / "sample_campus_cisco.yaml").read_text(encoding="utf-8")
+    line = next(i for i, ln in enumerate(text.splitlines(), 1) if "device-id:" in ln)
+    r = client.post("/api/diagram/preview", json={"yaml_text": text, "line": line,
+                                                  "notation": str(root / "tests" / "fixtures" / "notation.yaml")})
+    assert r.status_code == 200, r.text
+    assert r.json()["view"] == "device" and r.json()["svg"]
+    assert client.post("/api/diagram/preview", json={"yaml_text": text}).status_code == 400   # 規約が無い

@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import * as path from "path";
 import * as fs from "fs";
 import { loadYangSchema, YangSchema } from "./yangParser";
+import { registerDiagramPreview, disposeDiagramPreview } from "./diagramPreview";
 
 /** device / connection ブロックの行範囲と focus_ids。 */
 interface FocusSpan {
@@ -655,6 +656,7 @@ function buildYangCompletionProvider(
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  registerDiagramPreview(context);
   extensionContext = context;
   let debounce: NodeJS.Timeout | undefined;
   let lintDebounce: NodeJS.Timeout | undefined;
@@ -883,4 +885,5 @@ export function activate(context: vscode.ExtensionContext): void {
 
 export function deactivate(): void {
   FocusPreviewPanel.current?.dispose();
+  disposeDiagramPreview();
 }
