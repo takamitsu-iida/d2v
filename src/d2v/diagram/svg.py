@@ -137,11 +137,18 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
     used: dict[str, set] = {"shape": set(), "link": set(), "zone": set(), "status": set(), "width": set()}
 
     out: list[str] = []
+    # レイヤーの文字 (機器の名前の下、最大 2 行)。はみ出す分だけ、機器の枠・段の区切り線・図の高さを下へ広げる
+    names = {nid: _node_labels(pl, nid, g.nodes[nid], name_max) for nid in g.nodes if nid in pl.pos}
+    lay = {nid: _wrap(layer.nodes.get(nid, ""), 20, 2) if layer is not None else [] for nid in names}
+    over = {nid: max(0.0, (45 if names[nid][1] else 32) + (len(lay[nid]) - 1) * 13 + 7 - (NODE_H / 2 + 2)) if lay[nid] else 0.0
+            for nid in names}
+    grow = max(over.values(), default=0.0)
     # 段の名前 (左)
     for t, y, y_last in pl.rows:
+        ly = y_last + NODE_H / 2 + 14 + grow
         out.append(f'<text class="tier" x="{pl.origin_x + 12:.1f}" y="{y + 4:.1f}">{_e(g.tier_names.get(t, t))}</text>')
-        out.append(f'<line class="tierline" x1="{pl.origin_x + 12:.1f}" y1="{y_last + NODE_H / 2 + 14:.1f}" x2="{pl.origin_x + pl.width - 20:.1f}" '
-                   f'y2="{y_last + NODE_H / 2 + 14:.1f}"/>')
+        out.append(f'<line class="tierline" x1="{pl.origin_x + 12:.1f}" y1="{ly:.1f}" x2="{pl.origin_x + pl.width - 20:.1f}" '
+                   f'y2="{ly:.1f}"/>')
     if pl.band_box:
         x, y, w, h = pl.band_box
         bname = g.band_names.get(g.bands[0], "") if g.bands else ""
@@ -162,6 +169,8 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
         color = spec.get("color") or neutral["line"]
         if layer is not None:
             color = lcol if i in layer.links else off
+        pts = [(px, py + over[nid]) if over.get(nid) and nid in pl.pos and abs(py - (pl.pos[nid][1] + NODE_H / 2 - 2)) < 0.5
+               else (px, py) for (px, py), nid in zip(pts, [lk.a] + [""] * (len(pts) - 2) + [lk.b])]   # 枠を広げた機器の下から出す
         d = f"M{pts[0][0]:.1f},{pts[0][1]:.1f} " + " ".join(f"L{x:.1f},{y:.1f}" for x, y in pts[1:])
         pat = spec.get("pattern", "solid")
         dash = {"dashed": "6 4", "dotted": "1.5 3", "double-dashed": "8 5"}.get(pat, "")
@@ -271,7 +280,7 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
         frame = ""
         if stats:
             fm = marks.get(stats[0]) or {}
-            fx, fy, fw, fh = x - NODE_W / 2 + 6, y - NODE_H / 2 - 4, NODE_W - 12, NODE_H + 6
+            fx, fy, fw, fh = x - NODE_W / 2 + 6, y - NODE_H / 2 - 4, NODE_W - 12, NODE_H + 6 + over[nid]
             kind = fm.get("frame", "solid")
             fda = {"dashed": ' stroke-dasharray="6 3"', "dotted": ' stroke-dasharray="1.5 3"'}.get(kind, "")
             sw = 2.5 if kind == "solid-bold" else 1.2
@@ -282,24 +291,19 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
                 bx = fx + fw - 8 - k * 17
                 frame += (f'<circle class="badge" cx="{bx:.1f}" cy="{fy:.1f}" r="7.5"/>'
                           f'<text class="bt" x="{bx:.1f}" y="{fy + 4:.1f}">{_e((marks.get(s) or {}).get("badge", "?"))}</text>')
-        label1 = pl.short_ids.get(nid, nid) if n.kind == "device" else _trim(n.name, name_max)
-        if n.kind == "device" and label1 != nid:
-            label1 = f"{label1} {_trim(nid, name_max)}"     # 短い ID に置き換えたときは ID も並べる
-            label2 = _trim(n.name, name_max) if n.name else ""
-        else:
-            label2 = _trim(n.name, name_max) if n.kind == "device" and n.name and n.name != label1 else ""
+        label1, label2 = names[nid]
         out.append(f'<g class="node" {attrs}><title>{_e(chr(10).join(tip))}</title>{frame}'
                    f'<g class="icon" stroke="{stroke}" fill="{fill}" stroke-width="1.8">{icon}</g>'
                    f'<text class="nl" x="{x:.1f}" y="{y + 19:.1f}">{_e(label1)}</text>'
                    + (f'<text class="ns" x="{x:.1f}" y="{y + 32:.1f}">{_e(label2)}</text>' if label2 else "")
                    + ("".join(f'<text class="ly lyn" x="{x:.1f}" y="{y + (45 if label2 else 32) + k * 13:.1f}" fill="{lcol}">'
-                              f'{_e(t)}</text>' for k, t in enumerate(_wrap(layer.nodes.get(nid, ""), 20, 2)))
+                              f'{_e(t)}</text>' for k, t in enumerate(lay[nid]))
                       if layer is not None else "")
                    + "</g>")
 
     legend, lh = _legend(notation, used, zcol, pl.width, layer=(layer.layer, lcol, off) if layer is not None else None)
     width = max(pl.width, 560)
-    height = pl.height + lh + 20
+    height = pl.height + grow + lh + 20
     style = (f"text{{font-family:{(notation.get('text') or {}).get('font', 'sans-serif')},'Noto Sans JP',sans-serif;"
              f"font-size:{FONT}px;fill:{neutral['text']}}}"
              f".tier{{fill:#666;font-weight:bold}}.tierline{{stroke:#e5e5e5;stroke-width:1}}"
@@ -314,7 +318,18 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
             f'<rect x="{pl.origin_x:.0f}" width="{width:.0f}" height="{height:.0f}" fill="#FFFFFF"/>')
     if title:
         head += f'<text x="{pl.origin_x + 12:.0f}" y="22" style="font-size:{FONT + 3}px;font-weight:bold">{_e(title)}</text>'
-    return head + "".join(out) + f'<g transform="translate({pl.origin_x:.0f},{pl.height + 10:.1f})">{legend}</g></svg>'
+    return head + "".join(out) + f'<g transform="translate({pl.origin_x:.0f},{pl.height + grow + 10:.1f})">{legend}</g></svg>'
+
+
+def _node_labels(pl: Placement, nid: str, n: Any, name_max: int) -> tuple[str, str]:
+    """機器の名前の 2 行 (1 行目: 短い ID か名前、2 行目: 名前。無ければ空)。"""
+    label1 = pl.short_ids.get(nid, nid) if n.kind == "device" else _trim(n.name, name_max)
+    if n.kind == "device" and label1 != nid:
+        label1 = f"{label1} {_trim(nid, name_max)}"     # 短い ID に置き換えたときは ID も並べる
+        label2 = _trim(n.name, name_max) if n.name else ""
+    else:
+        label2 = _trim(n.name, name_max) if n.kind == "device" and n.name and n.name != label1 else ""
+    return label1, label2
 
 
 def _wrap(text: str, width: int, lines: int) -> list[str]:
