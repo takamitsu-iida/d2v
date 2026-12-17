@@ -189,7 +189,8 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
         cnt = f" ×{lk.members}" if lk.members > 1 and kind != "lag" else ""
         seg.append(f'<text class="lid" x="{mx + 8:.1f}" y="{my + 12:.1f}">{_e(lid)}{_e(unk)}{_e(cnt)}</text>')
         if layer is not None and layer.links.get(i):
-            seg.append(f'<text class="ly" x="{mx + 8:.1f}" y="{my + 25:.1f}" fill="{lcol}">{_e(_trim(layer.links[i], 26))}</text>')
+            ly = my + 25 if kind == "lag" else my - 1      # 線の ID の上 (下は機器に近い側のインタフェース名と重なる)。LAG は上に ×N がある
+            seg.append(f'<text class="ly" x="{mx + 8:.1f}" y="{ly:.1f}" fill="{lcol}">{_e(_trim(layer.links[i], 26))}</text>')
         # 両端のインタフェース名
         for (x0, y0), (x1, y1), name in ((pts[0], pts[1], lk.a_if), (pts[-1], pts[-2], lk.b_if)):
             if name:

@@ -12,6 +12,8 @@
   両端に相手の拠点の名前の付いた短い線 (data-link は同じ)
 - オーバーレイ (sites/overlay。IPsec・SD-WAN など) は網の線路の下の点線の線路。拠点からオーバーレイの色の点線を下ろす
   (網の線路と交わっても点が無いのでつながらない)。hub は線路の上に菱形。data-overlay
+- SD-WAN の色 (overlay の sd-wan/transport。網ごとに 1 つ) は、網の雲の下の札 (data-color)。エッジのシステム IP と
+  SD-WAN のサイト ID は機器ごとの値で、拠点が多いと読めないので、文字では出さず拠点・トンネルの説明 (title) に入れる
 - 拠点に data-site (まとめたものは data-sites)・data-type (拠点の型)・data-node。使う側がクリックで拠点の図を開く。
   回線に data-link・data-links (circuit-id)・data-from (線の出る拠点のノード)
 """
@@ -43,6 +45,13 @@ def wide_sites(model: _D) -> list[str]:
     if len(ids) < 2:
         return []
     return ids
+
+
+def sdwan_site(m: _D) -> str:
+    """オーバーレイの参加 (member) の SD-WAN の値: 「SD-WAN site 1・Edge01 10.0.0.1」。値が無ければ空。"""
+    out = [f"SD-WAN site {m['sd-wan-site-id']}"] if m.get("sd-wan-site-id") is not None else []
+    out += [f"{e.get('device-id')} {e['system-ip']}" for e in m.get("edge") or [] if isinstance(e, dict) and e.get("system-ip")]
+    return "・".join(out)
 
 
 def wide_graph(model: _D, notation: _D) -> _D:
@@ -117,8 +126,14 @@ def wide_graph(model: _D, notation: _D) -> _D:
                 mem[str(m["site-id"])] = str(m.get("role") or ("spoke" if topo == "hub-and-spoke" else "peer"))
         if not mem:
             continue
+        sw = o.get("sd-wan") if isinstance(o.get("sd-wan"), dict) else {}
+        colors = [{"network": str(t["network"]), "color": str(t["color"]), "restrict": bool(t.get("restrict"))}
+                  for t in sw.get("transport") or [] if isinstance(t, dict) and t.get("network") and t.get("color")]
+        edges_of = {str(m["site-id"]): sdwan_site(m) for m in o.get("member") or []
+                    if isinstance(m, dict) and str(m.get("site-id")) in mem and sdwan_site(m)}
         overlays.append({"id": oid, "name": str(o.get("name") or oid), "type": str(o.get("type") or ""), "topology": topo,
-                         "underlay": [str(u) for u in o.get("underlay") or []], "members": mem})
+                         "underlay": [str(u) for u in o.get("underlay") or []], "members": mem,
+                         "colors": colors, "edges": edges_of})
         for sid, role in mem.items():
             orole.setdefault(sid, {})[oid] = role
 
@@ -317,6 +332,7 @@ def render_wide(model: _D, notation: _D, *, overlay: dict[str, Any] | None = Non
 
     out: list[str] = []
     used: dict[str, set] = {"shape": set(), "link": set(), "zone": set(), "status": set(), "width": set()}
+    used_tag = False
     seen_anc: set[str] = set()
     for anc, lv, bx, by, bw, bh, upper in sorted(anc_boxes, key=lambda b: b[1]):
         col = kcol.get(anc, neutral["frame"])
@@ -333,6 +349,10 @@ def render_wide(model: _D, notation: _D, *, overlay: dict[str, Any] | None = Non
                    f'{_e(rname.get(r, r) if anc_levels else w["regions"][r])}{" (続き)" if cont else ""}</text></g>')
     # 線路 (網とオーバーレイ)。組ごとに描き直す
     xe = width - 30
+    tags: dict[str, list[tuple[str, _D]]] = {}         # 網 → [(オーバーレイの名前, 色)]
+    for o in ovs:
+        for c in o["colors"]:
+            tags.setdefault(c["network"], []).append((o["name"], c))
     for si, (band_top, _bh, bus_y, ov_y) in enumerate(band):
         for n in nets:
             yy = bus_y[n]
@@ -342,6 +362,16 @@ def render_wide(model: _D, notation: _D, *, overlay: dict[str, Any] | None = Non
                        f'<path d="M{x0 - 40:.1f},{yy:.1f} H{xe:.1f}" stroke="{neutral["frame"]}" stroke-width="5" stroke-linecap="round"/>'
                        f'<g class="icon" stroke="{neutral["frame"]}" fill="{neutral["fill"]}" stroke-width="1.8">{_icon(shapes[sk], x0 - 100, yy)}</g>'
                        f'<text class="bn" x="{x0 - 70:.1f}" y="{yy - 8:.1f}">{_e(_trim(n, 16))}</text></g>')
+            tx = x0 - 140                              # SD-WAN の色は雲の下に並べる (拠点の線・網の名前と重ならない)
+            for oname, c in tags.get(n) or []:
+                tip = f"{oname} の色: {c['color']} (" + ("restrict: 同じ色の相手とだけトンネルを張る" if c["restrict"]
+                                                        else "restrict なし: 違う色の相手ともトンネルを張る") + ")"
+                tw = 5.8 * len(c["color"]) + 14
+                out.append(f'<g class="color-tag" data-color="{_e(c["color"])}" data-network="{_e(n)}"><title>{_e(tip)}</title>'
+                           f'<rect x="{tx:.1f}" y="{yy + 17:.1f}" width="{tw:.1f}" height="17" rx="3" fill="#fff" stroke="{ocol}" stroke-width="1.2"/>'
+                           f'<text class="ct" x="{tx + 7:.1f}" y="{yy + 29.5:.1f}">{_e(c["color"])}</text></g>')
+                tx += tw + 6
+                used_tag = True
         for o in ovs:
             yy = ov_y[o["id"]]
             tip = f"{o['name']} ({o['type'] or 'overlay'}・{o['topology']}" + (f"・{' / '.join(o['underlay'])} の上" if o["underlay"] else "") + ")"
@@ -375,8 +405,10 @@ def render_wide(model: _D, notation: _D, *, overlay: dict[str, Any] | None = Non
                 hub = d["role"] == "hub"
                 mark = (f'<path d="M{x:.1f},{y2 - 8:.1f} L{x + 8:.1f},{y2:.1f} L{x:.1f},{y2 + 8:.1f} L{x - 8:.1f},{y2:.1f} Z" fill="{ocol}"/>'
                         if hub else f'<circle cx="{x:.1f}" cy="{y2:.1f}" r="4" fill="{ocol}"/>')
-                oname = next(o["name"] for o in ovs if o["id"] == d["overlay"])
-                tip = f"{nodes[nid]['name']} — {oname} ({d['role']}{('・' + str(d['count']) + ' 拠点') if d['count'] > 1 else ''})"
+                ov = next(o for o in ovs if o["id"] == d["overlay"])
+                tip = f"{nodes[nid]['name']} — {ov['name']} ({d['role']}{('・' + str(d['count']) + ' 拠点') if d['count'] > 1 else ''})"
+                if d["count"] == 1 and ov["edges"].get(d["sites"][0]):
+                    tip += f": {ov['edges'][d['sites'][0]]}"
                 out.append(f'<g class="link tunnel" data-overlay="{_e(d["overlay"])}" data-role="{_e(d["role"])}" data-from="{_e(nid)}">'
                            f'<title>{_e(tip)}</title><path d="M{x:.1f},{y1:.1f} V{y2:.1f}" fill="none" stroke="{ocol}" stroke-width="1.8" stroke-dasharray="2 3"/>'
                            f'{mark}</g>')
@@ -466,13 +498,15 @@ def render_wide(model: _D, notation: _D, *, overlay: dict[str, Any] | None = Non
         attrs = (f'data-sites="{_e(",".join(n["sites"]))}"' if agg else f'data-site="{_e(nid)}"') + f' data-type="{_e(n["type"])}" data-node="{_e(nid)}"'
         tip = (f"{n['name']} ({n['type_name']}): {', '.join(n['sites'][:20])}{' …' if len(n['sites']) > 20 else ''}" if agg
                else f"{nid} {n['name']} ({n['type_name']})") + f" 機器 {n['devices']}"
+        if not agg:
+            tip += "".join(f" / {o['edges'][nid]}" for o in ovs if o["edges"].get(nid))
         label1 = n["name"] if agg else nid
         label2 = n["type_name"] if agg else f"{n['name']}"
         out.append(f'<g class="node site" {attrs}><title>{_e(tip)}</title>'
                    f'<g class="icon" stroke="{rcol[n["region"]]}" fill="{neutral["fill"]}" stroke-width="1.8">{icon}</g>{badge}'
                    f'<text class="nl" x="{cx:.1f}" y="{cy + 34:.1f}">{_e(_trim(label1, 18))}</text>'
                    f'<text class="ns" x="{cx:.1f}" y="{cy + 47:.1f}">{_e(_trim(label2, 18))}</text>'
-                   f'<text class="ns" x="{cx:.1f}" y="{cy + 60:.1f}">{_e(("" if agg else n["type_name"] + "・") + "機器 " + str(n["devices"]))}</text></g>')
+                   f'<text class="ns" x="{cx:.1f}" y="{cy + 60:.1f}">{_e(("" if agg or not n["type_name"] else n["type_name"] + "・") + "機器 " + str(n["devices"]))}</text></g>')
     if any(len(n["sites"]) > 1 for n in nodes.values()):
         warnings.append("同じ地域で同じ拠点の型・同じ回線の拠点をまとめた: "
                         + "、".join(f"{n['name']}" for n in nodes.values() if len(n["sites"]) > 1))
@@ -482,11 +516,13 @@ def render_wide(model: _D, notation: _D, *, overlay: dict[str, Any] | None = Non
         used["link"].discard("tunnel")
         extra = [(f'<path d="M-16,0 H16" stroke="{ocol}" stroke-width="1.8" stroke-dasharray="2 3"/>', "オーバーレイ (トンネル)"),
                  (f'<path d="M0,-7 L7,0 L0,7 L-7,0 Z" fill="{ocol}"/>', "オーバーレイの hub")]
+    if used_tag:
+        extra.append((f'<rect x="-14" y="-8" width="28" height="16" rx="3" fill="#fff" stroke="{ocol}" stroke-width="1.2"/>', "SD-WAN の色"))
     legend, lh = _legend(notation, used, {}, width, regions={rname.get(k, k): kcol[k] for k in keys}, extra=extra)
     style = (f"text{{font-family:{(notation.get('text') or {}).get('font', 'sans-serif')},'Noto Sans JP',sans-serif;"
              f"font-size:{FONT}px;fill:{neutral['text']}}}.nl,.ns,.bt{{text-anchor:middle}}.nl{{font-weight:bold}}"
              f".ns{{fill:#555}}.rl{{font-weight:bold}}.lid{{fill:#444;font-size:{FONT - 1}px}}"
-             f".bn{{font-weight:bold}}.ot{{text-anchor:middle;font-weight:bold;font-size:{FONT - 1}px}}.on{{font-weight:bold;font-size:{FONT - 1}px;paint-order:stroke;stroke:#fff;stroke-width:4px}}.badge{{fill:#fff;stroke:{neutral['text']};stroke-width:1.2}}.bt{{font-weight:bold}}.site{{cursor:pointer}}")
+             f".bn{{font-weight:bold}}.ot{{text-anchor:middle;font-weight:bold;font-size:{FONT - 1}px}}.on{{font-weight:bold;font-size:{FONT - 1}px;paint-order:stroke;stroke:#fff;stroke-width:4px}}.ct{{font-size:{FONT - 1}px}}.badge{{fill:#fff;stroke:{neutral['text']};stroke-width:1.2}}.bt{{font-weight:bold}}.site{{cursor:pointer}}")
     h = height + lh + 20
     head = (f'<svg xmlns="http://www.w3.org/2000/svg" class="d2v-diagram d2v-wide" viewBox="0 0 {width:.0f} {h:.0f}" '
             f'width="{width:.0f}" height="{h:.0f}" data-notation-version="{_e(notation.get("version", ""))}" role="img" '

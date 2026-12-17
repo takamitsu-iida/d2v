@@ -26,6 +26,7 @@ approved_versions:
 #   - 広域の図 (views.wide-area の bus・aggregate-over。段階 5)
 #   - 構想の図 (views.concept の standard・off-type。段階 5)
 #   - 広域の図の地域の入れ子・折り返し・オーバーレイ (views.wide-area の nest・max-width・overlay。段階 5 の残り)
+#   - SD-WAN の色・システム IP (views.wide-area の sd-wan、layers.routing。2026-12-17)
 
 # ---------------------------------------------------------------------------
 # 原則: 一つの表現の手段には一つの意味だけを割り当てる
@@ -274,6 +275,9 @@ views:
     # オーバーレイ (IPsec・SD-WAN など) は網の線路の下の点線の線路 (色は palettes.layer.overlay、線は links.tunnel)。
     # 拠点から点線を下ろす (網の線路と交わっても点は無い)。hub は線路の上の菱形
     overlay: {bus: true, link: tunnel, hub-mark: diamond}
+    # SD-WAN の色 (TLOC の color) は網ごとに 1 つなので、網の雲の下の札 (枠は palettes.layer.overlay)。
+    # システム IP・SD-WAN のサイト ID は機器ごとの値で、拠点が多いと読めないので文字では出さない (拠点・トンネルの説明だけ)
+    sd-wan: {color: tag-under-network, system-ip: tooltip}
   site:
     level: 2
     node: device
@@ -307,7 +311,7 @@ layers:
   off-color: "#c8c8c8"
   l2:      {name: L2 (VLAN),        link: "アクセス A <VLAN> / トランク T <VLAN の範囲> n<ネイティブ>", node: VLAN の設定のある機器}
   l3:      {name: L3 (サブネット),   link: 両端のアドレスのサブネット, node: "SVI の VLAN・Loopback・HSRP / VRRP の仮想 IP"}
-  routing: {name: ルーティング,      link: "OSPF のエリア・IS-IS", node: "プロセス (OSPF・IS-IS・BGP AS・SRv6)", session: "BGP のセッション (点線の弧。iBGP / eBGP)"}
+  routing: {name: ルーティング,      link: "OSPF のエリア・IS-IS・SD-WAN の色", node: "プロセス (OSPF・IS-IS・BGP AS・SRv6)・SD-WAN のシステム IP とサイト ID", session: "BGP のセッション (点線の弧。iBGP / eBGP)"}
   vrf:     {name: VRF,  color: overlay, link: VRF のインタフェースのサブネット, node: "PE に RD・RT、VRF の先の端末にゲートウェイ", session: "RT の合う PE の間の L3VPN (点線の弧)。VRF ごとに 1 枚"}
 
 # 大きな図の分割 (v0.2): 1 枚の機器 (まとめた後) が max-nodes を超え、ゾーンが 2 つ以上あれば、

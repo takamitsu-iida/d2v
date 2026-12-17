@@ -324,6 +324,39 @@ def test_wide_area_wrap_nest_overlay():
     assert not any("折り返した" in x for x in d1.warnings)
 
 
+
+def test_wide_area_sdwan():
+    """SD-WAN の色は網の札に、システム IP は拠点・トンネルの説明とルーティングのレイヤーに。"""
+    import re
+    from d2v.diagram import wide_graph
+    m = _m("sample_sdwan_lab.yaml")
+    d = render(m, notation=NOTATION, view="wide")
+    assert 'data-color="biz-internet" data-network="internet"' in d.svg and 'data-color="mpls" data-network="mpls-a"' in d.svg
+    assert "SD-WAN の色" in d.svg and "restrict: 同じ色の相手とだけ" in d.svg and "restrict なし" not in d.svg
+    assert "SD-WAN site 1・Edge01 10.0.0.1" in d.svg
+    visible = re.sub(r"<title>.*?</title>", "", d.svg, flags=re.S)
+    assert "10.0.0.1" not in visible and ">機器 1<" in visible         # 文字には出さない。型の無い拠点に「・」を付けない
+    ov = m["network-model"]["sites"]["overlay"][0]
+    assert wide_graph(m, NOTATION)["overlays"][0]["edges"] == {"SITE1": "SD-WAN site 1・Edge01 10.0.0.1", "SITE2": "SD-WAN site 2・Edge02 10.0.0.2"}
+    r = render(m, notation=NOTATION, site="SITE1", layer="routing")
+    assert "SD-WAN 10.0.0.1" in r.svg and "site 1" in r.svg and ">biz-internet<" in r.svg and ">mpls<" in r.svg
+    # restrict なし・値の欠けたモデル・SD-WAN の値の無いオーバーレイ
+    m2 = copy.deepcopy(m)
+    o2 = m2["network-model"]["sites"]["overlay"][0]
+    o2["sd-wan"]["transport"][0].pop("restrict")
+    o2["sd-wan"]["transport"][1].pop("color")
+    o2["member"][0].pop("edge")
+    s2 = render(m2, notation=NOTATION, view="wide").svg
+    assert "restrict なし: 違う色の相手とも" in s2 and 'data-network="mpls-a"' not in s2
+    ov.pop("sd-wan")
+    for x in ov["member"]:
+        x.pop("edge")
+        x.pop("sd-wan-site-id")
+    assert "color-tag" not in render(m, notation=NOTATION, view="wide").svg
+    from d2v.diagram import has_layer
+    assert not has_layer(m, notation=NOTATION, layer="routing", site="SITE1")
+
+
 def test_concept():
     """構想の図 (段 0): 拠点の型ごと。標準のつなぎ方と、型と違う拠点。"""
     from d2v.diagram import concept_graph, has_concept

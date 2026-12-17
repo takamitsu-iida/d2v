@@ -2,7 +2,8 @@
 
 - l2      リンクに VLAN (アクセス A 10 / トランク T 10,20 n999)。機器は VLAN を持つものを色に
 - l3      リンクにサブネット (両端のアドレスのあるインタフェース)。機器に SVI・Loopback・HSRP / VRRP の仮想 IP
-- routing リンクに OSPF のエリア・IS-IS。機器にプロセス (OSPF 1・BGP AS・IS-IS のタグ)。BGP のセッションを点線で
+- routing リンクに OSPF のエリア・IS-IS。機器にプロセス (OSPF 1・BGP AS・IS-IS のタグ)。BGP のセッションを点線で。
+          SD-WAN (sites/overlay の sd-wan) は、エッジにシステム IP と SD-WAN のサイト ID、回線に色
 - vrf:<名前>  1 つの VRF (L3VPN)。VRF のインタフェースのリンクにサブネット、PE に RD・RT、VRF の先の端末にゲートウェイ。
           RT の合う PE の間に VPN の点線の弧 (アンダーレイの線は灰色のまま。VPN がその上を通ることを示す)
 
@@ -228,7 +229,37 @@ def _routing(nm: _D, g: SiteGraph) -> LayerInfo:
                 info.sessions.append((key[0], key[1], "iBGP" if s.get("type") == "ibgp" else "eBGP"))
     for d, xs in ext.items():
         info.nodes[d] = " · ".join(x for x in (info.nodes.get(d, ""), xs[0] + (f" ほか {len(xs) - 1}" if len(xs) > 1 else "")) if x)
+    _sdwan(nm, g, info)
     return info
+
+
+def _sdwan(nm: _D, g: SiteGraph, info: LayerInfo) -> None:
+    """SD-WAN のオーバーレイ: エッジに「SD-WAN 10.0.0.1 · site 1」、エッジの回線に、その網の色。"""
+    sd = nm.get("sites") or {}
+    circ = {str(c.get("circuit-id")): c for c in sd.get("circuit") or [] if isinstance(c, dict)}
+    for o in sd.get("overlay") or []:
+        sw = o.get("sd-wan") if isinstance(o, dict) else None
+        if not isinstance(sw, dict):
+            continue
+        color = {str(t.get("network")): str(t["color"]) for t in sw.get("transport") or [] if isinstance(t, dict) and t.get("color")}
+        edges: set[str] = set()
+        for m in o.get("member") or []:
+            for e in (m.get("edge") or [] if isinstance(m, dict) else []):
+                d = str(e.get("device-id"))
+                if d not in g.nodes:
+                    continue
+                edges.add(d)
+                parts = [f"SD-WAN {e['system-ip']}" if e.get("system-ip") else "SD-WAN"]
+                if m.get("sd-wan-site-id") is not None:
+                    parts.append(f"site {m['sd-wan-site-id']}")
+                info.nodes[d] = " · ".join(x for x in (info.nodes.get(d, ""), *parts) if x)
+        for i, lk in enumerate(g.links):
+            if not edges & {lk.a, lk.b}:
+                continue
+            cs = [color[str(circ[s].get("network"))] for s in lk.source if s in circ and str(circ[s].get("network")) in color]
+            labs = [x for x in [info.links.get(i, ""), *dict.fromkeys(cs)] if x]
+            if labs:
+                info.links[i] = " / ".join(labs)
 
 
 def vrf_names(model: _D) -> list[str]:
