@@ -11,7 +11,7 @@
   // 直近の状態を復元（パネルが隠れて戻ってきたとき用）
   const prev = vscode.getState() || {};
   if (prev.svg) {
-    renderSvg(prev.svg);
+    renderSvg(prev.svg, prev.focus || []);
   }
   if (typeof prev.hops === "number") {
     hopsInput.value = String(prev.hops);
@@ -62,8 +62,8 @@
       : "(未特定)";
     const ctx = contextLabel(data.context);
     if (data.svg) {
-      renderSvg(data.svg);
-      vscode.setState({ svg: data.svg, hops: data.hops });
+      renderSvg(data.svg, data.focus || []);
+      vscode.setState({ svg: data.svg, hops: data.hops, focus: data.focus || [] });
       setStatus(`注目: ${focusTxt} ・ ${ctx} ・ ${data.hops} ホップ`);
     } else if (data.not_found && data.not_found.length) {
       setStatus(`存在しない device-id: ${data.not_found.join(", ")}`);
@@ -85,7 +85,7 @@
     }
   }
 
-  function renderSvg(svg) {
+  function renderSvg(svg, focus) {
     diagram.innerHTML = svg;
     const svgEl = diagram.querySelector("svg");
     if (svgEl) {
@@ -93,11 +93,11 @@
       svgEl.removeAttribute("height");
       svgEl.style.maxWidth = "100%";
     }
-    // device ノードのクリックで YAML の定義行へジャンプ
-    diagram.querySelectorAll('[id^="device:"]').forEach((node) => {
-      node.style.cursor = "pointer";
+    // 機器 (data-host) のクリックで YAML の定義行へジャンプ。注目の機器は光らせる
+    diagram.querySelectorAll("[data-host]").forEach((node) => {
+      const deviceId = node.getAttribute("data-host");
+      if (focus.includes(deviceId)) node.classList.add("d2v-focus");
       node.addEventListener("click", () => {
-        const deviceId = node.id.slice("device:".length);
         vscode.postMessage({ type: "jump", deviceId });
       });
     });

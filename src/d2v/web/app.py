@@ -22,7 +22,6 @@ from d2v.web import jobs
 from d2v.web.jobs import JobBusyError
 from d2v.web.service import (
     DiffHandler,
-    FocusPreviewHandler,
     LintHandler,
     ReportHandler,
     ValidateHandler,
@@ -285,16 +284,21 @@ class FocusPreviewRequest(BaseModel):
     focus: list[str] | None = None
     line: int | None = Field(None, ge=1, description="カーソル行（1 始まり）")
     hops: int = Field(1, ge=0, le=5)
+    notation: str | None = Field(None, description="表記の規約 notation.yaml のパス")
 
 
 @app.post("/api/focus/preview")
 def focus_preview(req: FocusPreviewRequest) -> dict:
-    """注目ノード周辺の集中図 SVG を同期生成して返す。"""
+    """注目ノード周辺の集中図 SVG を返す。描き方は構成図の機器の周りの図 (d2v/diagram。Graphviz は使わない)。"""
+    from d2v.diagram import serve as dserve
+
     text = _read_yaml_source(req.source, req.example, req.yaml_text)
-    model = _load_model_from_text(text)
-    return FocusPreviewHandler().handle(
-        model, text, list(req.focus or []), req.line, req.hops
-    )
+    _load_model_from_text(text)                      # モデルとして読めなければ 400
+    code, body = dserve.handle({"yaml_text": text, "line": req.line, "focus": list(req.focus or []),
+                                "hops": req.hops, "notation": req.notation}, None, "focus")
+    if code != 200:
+        raise HTTPException(code, body.get("message"))
+    return body
 
 
 class LintRequest(BaseModel):

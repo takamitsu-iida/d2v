@@ -2,13 +2,36 @@
 
 `iida-network-model` の YAML を編集中、**カーソル位置のノード（device）周辺**の
 構成図を横のパネルにライブ表示する VS Code 拡張です。
-レンダリングは d2v の**決定論経路（LLM 不使用）**を使うため、編集のたびに即時・
-無料で再描画されます。
+描画は d2v の決定論の構成図 (`d2v.diagram`。LLM・Graphviz 不使用) を使うため、編集のたびに即時・
+無料で再描画されます。パネルは 2 つあります: 構成図のプレビュー (カーソルの場所で機器・拠点・構想・広域の図を選ぶ) と
+フォーカスプレビュー (カーソルの機器から何ホップ先までかを選ぶ)。どちらも同じ軽いサーバー (下の「サーバー」) を使い、
+そのサーバーは拡張が自分で起動・停止します。
+
+## 入れ方 (ふだん使う VS Code に入れる)
+
+拡張を 1 つのファイル (.vsix) にまとめて入れます。一度入れれば、F5 も別のウィンドウも要りません。
+
+```bash
+cd editor
+npm install                 # 初回だけ
+npm run install-local       # d2v-editor.vsix を作って、ふだんの VS Code に入れる (コードを直したらもう一度)
+```
+
+入れたら VS Code を開き直し、ユーザー設定 (JSON) に書きます (configbrain2 の場合):
+
+```json
+"d2v.pythonPath": "/path/to/configbrain2/.venv/bin/python",
+"d2v.notationPath": "/path/to/configbrain2/docs/diagram/notation.yaml",
+"d2v.expandCommand": "/path/to/configbrain2/cb model expand - --json --base-dir ${fileDirname}"
+```
+
+あとはモデルの YAML を開いて Cmd+Alt+G (構成図のプレビュー) か Cmd+Alt+D (フォーカスプレビュー)。
+外すときは拡張の画面で「d2v Focus Preview」をアンインストールします (`code --uninstall-extension d2v.d2v-focus-preview`)。
 
 ## 構成図のプレビュー (新しい方、2026-12-13)
 
 決定論の構成図 (`d2v.diagram`。表記の規約・拠点・レイヤー・構想・広域) をカーソルに合わせて描くパネルです。
-下の「フォーカスプレビュー」(Graphviz の経路) とは別のパネルで、両方使えます。
+下の「フォーカスプレビュー」とは別のパネルで、両方使えます。
 
 - カーソルの場所で図が変わります: 機器 → 機器の周り、接続 → 1 つ目の端の周り (両端を強調)、
   layer2-layer / layer3-layer の項目 → 機器の周りに L2 / L3 / routing のレイヤー、
@@ -19,15 +42,23 @@
 
 ### サーバー
 
-依存は PyYAML だけの軽いサーバーです (LLM・Graphviz・FastAPI は要りません)。
+依存は PyYAML だけの軽いサーバー (`python -m d2v.diagram.serve`) です (LLM・Graphviz・FastAPI は要りません)。
+**拡張が自分で起動・停止します。** 手で起動する必要はありません。
+
+- 起動に使う Python は `d2v.pythonPath` (d2v を入れたもの)。空ならワークスペースの `.venv/bin/python`、無ければ `python3`
+- 空いているポートで起動し (ポートの取り合いが起きない)、VS Code を閉じると止めます。VS Code が落ちてもサーバーは残りません
+  (標準入力が閉じたら止まる `--exit-on-stdin-close`)
+- d2v のコードが変わると (`/api/health` の `code` と `code_now` が違う) 起動し直すので、古いコードのサーバーが残りません
+- 起動できないとき (d2v の無い Python など) は、出力パネルの「d2v 構成図のサーバー」に理由が出ます。
+  直したら「d2v: 構成図のサーバーを起動し直す」
+
+自分で起動したサーバーを使うときだけ、`d2v.diagramServerUrl` にその URL を書きます (拡張は起動しません):
 
 ```bash
 python -m d2v.diagram.serve --notation /path/to/configbrain2/docs/diagram/notation.yaml   # 既定 http://127.0.0.1:8001
 ```
 
-コマンドパレットの「d2v: 構成図のサーバーを起動」でも起動できます (`d2v.diagramServerCommand`・`d2v.diagramServerCwd`)。
-フルの `python main.py serve` にも同じ `/api/diagram/preview` があるので、`d2v.diagramServerUrl` をそちらに向けてもかまいません。
-その場合は `d2v.notationPath` で表記の規約を渡します。
+フルの `python main.py serve` にも同じ `/api/diagram/preview`・`/api/focus/preview` があります。
 
 ### 拠点の型紙
 
@@ -44,7 +75,6 @@ python -m d2v.diagram.serve --notation /path/to/configbrain2/docs/diagram/notati
 
 | 設定 | 既定 | 中身 |
 |---|---|---|
-| `d2v.diagramServerUrl` | `http://127.0.0.1:8001` | 構成図のサーバー |
 | `d2v.notationPath` | (空) | 表記の規約。空ならサーバーの `--notation` |
 | `d2v.expandCommand` | (空) | 型紙を展開するコマンド (`${workspaceFolder}`・`${file}`・`${fileDirname}` が使える) |
 | `d2v.expandCwd` | (空 = `${workspaceFolder}`) | 展開のコマンドを実行するフォルダ |
@@ -55,27 +85,28 @@ python -m d2v.diagram.serve --notation /path/to/configbrain2/docs/diagram/notati
 ## 仕組み
 
 ```
-VS Code エディタ (YAML) ──カーソル/本文──▶ 拡張 ──▶ d2v serve
-   ▲                                                  │ POST /api/focus/preview
+VS Code エディタ (YAML) ──カーソル/本文──▶ 拡張 ──▶ python -m d2v.diagram.serve (拡張が起動)
+   ▲                                                  │ POST /api/diagram/preview・/api/focus/preview
    └────── ノードクリックで定義行へジャンプ ◀── SVG ──┘
 ```
 
 ## 前提
 
-拡張はローカルで動く d2v の Web サーバ（FastAPI）に接続します。先にサーバを
-起動してください。
+フォーカスプレビューも構成図のプレビューと同じ軽いサーバー (上の「サーバー」。拡張が起動する) と
+表記の規約 (`d2v.notationPath`) を使います (2026-12-14 から。前は Graphviz で描いていた)。
+フォーカスプレビューの図は構成図の「機器の周り」と同じ描き方で、ホップ数と、接続の中なら両端の 2 台を注目にできる点が違います。
+
+design lint (波線) だけは FastAPI のフルのサーバーの `/api/lint` を使います (`d2v.serverUrl`)。
 
 ```bash
 # リポジトリルートで
-uv sync --extra llm --extra web   # 初回のみ (サーバーは LLM と Graphviz の経路も読み込む)
-python main.py serve        # 既定 http://127.0.0.1:8000
+uv sync --extra web         # 初回のみ
+python main.py serve        # 既定 http://127.0.0.1:8000 (design lint 用。フルのサーバーにも /api/focus/preview がある)
 ```
 
-別ポートで動かす場合は、拡張設定 `d2v.serverUrl` を合わせてください。
+## ビルドと実行（拡張そのものを開発するとき）
 
-## ビルドと実行（開発）
-
-まず依存をインストールしてビルドします。
+ふだん使うだけなら上の「入れ方」で足ります。拡張のコードを直しながら試すときは、まず依存をインストールしてビルドします。
 
 ```bash
 cd editor
@@ -103,14 +134,13 @@ npm run compile
 YAML ファイルを開いているときは、エディタ右上のタイトルバーのボタンからも
 起動できます。
 
-> 忘れずに、事前に別ターミナルで `python main.py serve` を起動しておいてください
-> （「前提」の項を参照）。サーバが動いていないとプレビューは表示されません。
+> サーバーは拡張が起動します (「サーバー」の項)。設定 `d2v.pythonPath` と `d2v.notationPath` を書いておいてください。
 
 ## 使い方
 
 - YAML 内でカーソルを動かすと、その device 周辺の図が自動更新されます。
 - `physical-connection` の中にカーソルを置くと、その**両端 2 台**が対象になります。
-- パネル上部の **ホップ**スライダーで表示範囲（1〜3 ホップ）を切り替えられます。
+- パネル上部の **ホップ**スライダーで表示範囲（0〜3 ホップ）を切り替えられます。注目の機器は光ります。
 - **追従**チェックで自動更新の ON/OFF を切り替えられます（`d2v.toggleFollow` でも可）。
 - 図の**ノードをクリック**すると、対応する device の定義行へジャンプします。
 - 編集途中で YAML が未完成のときは直前の図を保持し、「解析待ち」を表示します。
@@ -130,7 +160,9 @@ YAML ファイルを開いているときは、エディタ右上のタイトル
 
 | 設定キー | 既定値 | 説明 |
 |----------|--------|------|
-| `d2v.serverUrl` | `http://127.0.0.1:8000` | d2v serve のベース URL |
+| `d2v.serverUrl` | `http://127.0.0.1:8000` | フルの d2v serve のベース URL (design lint) |
 | `d2v.hops` | `1` | 何ホップ先まで表示するか（0～3。0 で指定ノードのみ） |
 | `d2v.follow` | `true` | カーソル追従の ON/OFF |
 | `d2v.debounceMs` | `250` | 更新までの待ち時間（ミリ秒） |
+| `d2v.pythonPath` | (空) | 構成図のサーバーを動かす Python (d2v を入れたもの)。空なら `.venv/bin/python`、無ければ `python3` |
+| `d2v.diagramServerUrl` | (空) | 空なら拡張がサーバーを起動する。自分で起動したサーバーを使うときだけ URL |

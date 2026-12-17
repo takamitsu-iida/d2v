@@ -8,6 +8,8 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+import re
+
 import yaml
 
 from d2v.diagram import load_notation, preview, serve
@@ -104,3 +106,50 @@ def test_server_roundtrip():
         srv.shutdown()
     code, out = serve.handle({"yaml_text": "x"}, None)
     assert code == 400 and "notation" in out["message"]
+
+
+def test_focus_hops_and_connection():
+    """フォーカスプレビュー: カーソルの機器から hops 本の線でたどれる相手まで。接続の中なら両端。Graphviz なし。"""
+    t = (EX / "sample_campus_cisco.yaml").read_text(encoding="utf-8")
+    _, lines = preview.spans(t)
+    ln = lines["device"]["floor1-sw01"]
+    hosts = {}
+    for h in (0, 1, 2):
+        r = preview.focus(t, ln, notation=NOTATION, hops=h)
+        assert r["focus"] == ["floor1-sw01"] and r["context"] == "device" and r["hops"] == h, r["message"]
+        hosts[h] = set(re.findall(r'data-host="([^"]+)"', r["svg"]))
+    assert hosts[0] == {"floor1-sw01"}
+    assert hosts[0] < hosts[1] < hosts[2] and "core-sw01" in hosts[1]
+    # 接続の中 → 両端
+    cl = next(i for i, x in enumerate(t.splitlines(), 1) if "connection-id" in x)
+    r = preview.focus(t, cl, notation=NOTATION)
+    assert len(r["focus"]) == 2 and r["context"] == "connection" and r["svg"]
+    # 機器の外・知らない機器
+    assert preview.focus(t, 1, notation=NOTATION)["message"]
+    r = preview.focus(t, None, notation=NOTATION, focus_ids=["no-such"])
+    assert r["not_found"] == ["no-such"] and r["svg"] is None
+    # 軽いサーバーの /api/focus/preview と同じ処理
+    code, body = serve.handle({"yaml_text": t, "line": ln, "hops": 2}, str(NPATH), "focus")
+    assert code == 200 and set(re.findall(r'data-host="([^"]+)"', body["svg"])) == hosts[2]
+    assert serve.handle({"yaml_text": t, "hops": "x"}, str(NPATH), "focus")[0] == 400
+
+
+def test_serve_port0_health_and_exit_on_stdin_close():
+    """拡張が起動する形: --port 0 で空いているポートを 1 行目に出し、/api/health にコードの印、標準入力が閉じたら止まる。"""
+    import json as _json
+    import subprocess
+    import sys
+    import urllib.request
+
+    p = subprocess.Popen([sys.executable, "-m", "d2v.diagram.serve", "--port", "0", "--exit-on-stdin-close"],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        m = re.search(r"http://127\.0\.0\.1:(\d+)/", p.stdout.readline())
+        assert m
+        h = _json.loads(urllib.request.urlopen(f"http://127.0.0.1:{m.group(1)}/api/health", timeout=5).read())
+        assert h["ok"] and h["code"] and h["code"] == h["code_now"]
+        p.stdin.close()
+        assert p.wait(timeout=5) == 0
+    finally:
+        if p.poll() is None:
+            p.kill()

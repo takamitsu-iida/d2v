@@ -377,8 +377,10 @@ def test_diff_bad_yaml_returns_400():
 
 
 # ---------------------------------------------------------------------------
-# focus ライブプレビュー API（edit-assist）
+# focus ライブプレビュー API（edit-assist）。描き方は d2v.diagram (Graphviz なし)
 # ---------------------------------------------------------------------------
+
+FOCUS_NOTATION = str(Path(__file__).resolve().parent / "fixtures" / "notation.yaml")
 
 
 def test_focus_resolve_device_and_connection():
@@ -422,36 +424,35 @@ def test_focus_preview_by_line_returns_svg():
     )
     r = client.post(
         "/api/focus/preview",
-        json={"source": "text", "yaml_text": text, "line": line, "hops": 1},
+        json={"source": "text", "yaml_text": text, "line": line, "hops": 1, "notation": FOCUS_NOTATION},
     )
-    assert r.status_code == 200
+    assert r.status_code == 200, r.text
     data = r.json()
     assert data["focus"] == ["fw-01"]
-    if data["svg"] is None:
-        import pytest
-        pytest.skip("Graphviz 未インストールで SVG が生成されなかった")
     assert "<svg" in data["svg"]
-    # 双方向ジャンプ用の id が SVG に埋まっている
-    assert "device:fw" in data["svg"]
+    # 双方向ジャンプ用の機器名が SVG に埋まっている
+    assert 'data-host="fw-01"' in data["svg"]
+    assert data["device_lines"]["fw-01"] == line
 
 
 def test_focus_preview_explicit_focus():
     r = client.post(
         "/api/focus/preview",
         json={"source": "example", "example": "sample_topology_small.yaml",
-              "focus": ["core-sw-01"], "hops": 2},
+              "focus": ["core-sw-01"], "hops": 2, "notation": FOCUS_NOTATION},
     )
     assert r.status_code == 200
     data = r.json()
     assert data["focus"] == ["core-sw-01"]
     assert data["context"] == "explicit"
+    assert data["hops"] == 2 and data["svg"]
 
 
 def test_focus_preview_unknown_device_is_200_with_not_found():
     r = client.post(
         "/api/focus/preview",
         json={"source": "example", "example": "sample_topology_small.yaml",
-              "focus": ["no-such-node"]},
+              "focus": ["no-such-node"], "notation": FOCUS_NOTATION},
     )
     assert r.status_code == 200
     data = r.json()
@@ -463,7 +464,7 @@ def test_focus_preview_no_focus_is_200_with_message():
     # 注目ノードが特定できない（line も focus も無い）場合も 200
     r = client.post(
         "/api/focus/preview",
-        json={"source": "example", "example": "sample_topology_small.yaml"},
+        json={"source": "example", "example": "sample_topology_small.yaml", "notation": FOCUS_NOTATION},
     )
     assert r.status_code == 200
     data = r.json()
@@ -475,7 +476,7 @@ def test_focus_preview_no_focus_is_200_with_message():
 def test_focus_preview_bad_yaml_returns_400():
     r = client.post(
         "/api/focus/preview",
-        json={"source": "text", "yaml_text": "nope: true\n", "focus": ["x"]},
+        json={"source": "text", "yaml_text": "nope: true\n", "focus": ["x"], "notation": FOCUS_NOTATION},
     )
     assert r.status_code == 400
 

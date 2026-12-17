@@ -2,7 +2,8 @@ import * as vscode from "vscode";
 import * as path from "path";
 import * as fs from "fs";
 import { loadYangSchema, YangSchema } from "./yangParser";
-import { registerDiagramPreview, disposeDiagramPreview } from "./diagramPreview";
+import { registerDiagramPreview, disposeDiagramPreview, substitute } from "./diagramPreview";
+import { diagramServer } from "./diagramServer";
 
 /** device / connection ブロックの行範囲と focus_ids。 */
 interface FocusSpan {
@@ -146,8 +147,17 @@ class FocusPreviewPanel {
     }
     this.sourceUri = editor.document.uri;
 
+    // 描き方は構成図の機器の周りの図と同じ (d2v.diagram。Graphviz は使わない)。
+    // サーバーは構成図のプレビューと同じ軽いサーバー (d2v.diagramServerUrl) で、表記の規約 (d2v.notationPath) が要る
     const cfg = vscode.workspace.getConfiguration("d2v");
-    const serverUrl = String(cfg.get("serverUrl", "http://127.0.0.1:8000")).replace(/\/$/, "");
+    let serverUrl: string;
+    try {
+      serverUrl = await diagramServer.ensure();
+    } catch (e) {
+      this.post({ type: "error", message: `構成図のサーバーを起動できません: ${(e as Error).message}` });
+      return;
+    }
+    const notation = substitute(String(cfg.get("notationPath", "")), editor.document) || undefined;
     const hops = Number(cfg.get("hops", 1));
     const line = editor.selection.active.line + 1; // 1 始まり
     const yamlText = editor.document.getText();
@@ -180,31 +190,36 @@ class FocusPreviewPanel {
       const r = await fetch(`${serverUrl}/api/focus/preview`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ source: "text", yaml_text: yamlText, line, hops }),
+        body: JSON.stringify({ yaml_text: yamlText, line, hops, notation }),
       });
-      if (r.status === 400) {
-        // 編集途中の不正 YAML: 直前の図を保持しつつ状態だけ通知
-        this.post({ type: "status", message: "解析待ち（YAML が未完成です）", keepSvg: true });
-        return;
-      }
       if (!r.ok) {
-        this.post({ type: "error", message: `サーバーエラー: HTTP ${r.status}` });
+        // 400 は表記の規約が無い・読めないなど (編集途中の YAML は 200 と message で返る)
+        let detail = "";
+        try {
+          detail = String(((await r.json()) as { message?: string; detail?: string }).message ?? "");
+        } catch {
+          /* 本文が JSON でない */
+        }
+        const hint = r.status === 404
+          ? ` (${serverUrl} は構成図のサーバーではないようです。設定 d2v.diagramServerUrl を確かめてください)`
+          : "";
+        this.post({ type: "error", message: `サーバーエラー: HTTP ${r.status}${detail ? ` ${detail}` : ""}${hint}` });
         return;
       }
       res = (await r.json()) as FocusPreviewResponse;
     } catch (e) {
-      this.post({ type: "error", message: `d2v serve に接続できません（${serverUrl}）。` });
+      this.post({ type: "error", message: `構成図のサーバーに接続できません（${serverUrl}）。` });
       if (!serverUnreachableNotified) {
         serverUnreachableNotified = true;
         vscode.window.showWarningMessage(
-          `d2v: サーバーに接続できません（${serverUrl}）`,
-          "サーバーを起動",
+          `d2v: 構成図のサーバーに接続できません（${serverUrl}）`,
+          "サーバーを起動し直す",
           "設定を確認"
         ).then((action) => {
-          if (action === "サーバーを起動") {
-            void vscode.commands.executeCommand("d2v.startServer");
+          if (action === "サーバーを起動し直す") {
+            void vscode.commands.executeCommand("d2v.startDiagramServer");
           } else if (action === "設定を確認") {
-            void vscode.commands.executeCommand("workbench.action.openSettings", "d2v.serverUrl");
+            void vscode.commands.executeCommand("workbench.action.openSettings", "d2v.diagramServerUrl");
           }
         });
       }

@@ -2,14 +2,15 @@
  * 構成図のプレビュー (決定論の d2v.diagram。表記の規約・拠点・レイヤー・構想・広域)。
  *
  * - カーソルの場所で図を選ぶ: 機器 → 機器の周り、拠点 → 拠点の図、拠点の型 → 構想、地域・回線 → 広域
- * - サーバーは軽い `python -m d2v.diagram.serve --notation <notation.yaml>` (d2v.diagramServerUrl)。
- *   フルの `python main.py serve` にも同じ /api/diagram/preview がある
+ * - サーバーは軽い `python -m d2v.diagram.serve`。拡張が自分で起動・停止する (diagramServer.ts)。
+ *   d2v.diagramServerUrl を書けばそのサーバー (フルの `python main.py serve` にも同じ /api/diagram/preview)
  * - 拠点の型紙の展開は d2v ではしない。d2v.expandCommand (例: configbrain の `cb model expand - --json`)
  *   を本文を標準入力に渡して呼び、展開したモデルで描く。その指摘は「問題」に拠点の行で出す
  */
 import * as vscode from "vscode";
 import * as path from "path";
 import { spawn } from "child_process";
+import { diagramServer } from "./diagramServer";
 
 interface Span { start: number; end: number; }
 
@@ -37,7 +38,7 @@ function looksLikeModel(doc: vscode.TextDocument): boolean {
 }
 
 /** ${workspaceFolder}・${file}・${fileDirname} を置き換える。 */
-function substitute(s: string, doc: vscode.TextDocument | undefined): string {
+export function substitute(s: string, doc: vscode.TextDocument | undefined): string {
   const ws = (doc && vscode.workspace.getWorkspaceFolder(doc.uri)) ?? vscode.workspace.workspaceFolders?.[0];
   const file = doc?.uri.fsPath ?? "";
   return s
@@ -50,9 +51,6 @@ function cfg() {
   return vscode.workspace.getConfiguration("d2v");
 }
 
-export function diagramServerUrl(): string {
-  return String(cfg().get("diagramServerUrl", "http://127.0.0.1:8001")).replace(/\/$/, "");
-}
 
 /** 展開のコマンドを本文を標準入力にして実行する (同じ本文なら前の結果)。 */
 class Expander {
@@ -192,7 +190,21 @@ export class DiagramPreviewPanel {
       Object.assign(body, this.pinned);
     }
     let res: DiagramPreviewResponse;
-    const url = diagramServerUrl();
+    let url: string;
+    try {
+      url = await diagramServer.ensure();
+    } catch (e) {
+      this.post({ type: "error", message: `構成図のサーバーを起動できません: ${(e as Error).message}` });
+      if (!this.notified) {
+        this.notified = true;
+        void vscode.window.showErrorMessage("d2v: 構成図のサーバーを起動できません", "ログを見る", "設定を開く")
+          .then((a) => {
+            if (a === "ログを見る") { diagramServer.showLog(); }
+            if (a === "設定を開く") { void vscode.commands.executeCommand("workbench.action.openSettings", "d2v.pythonPath"); }
+          });
+      }
+      return;
+    }
     try {
       const r = await fetch(`${url}/api/diagram/preview`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
@@ -204,11 +216,17 @@ export class DiagramPreviewPanel {
       }
       res = (await r.json()) as DiagramPreviewResponse;
     } catch {
-      this.post({ type: "error", message: `プレビューのサーバーにつながりません (${url})。「d2v: 構成図のサーバーを起動」` });
+      const own = !diagramServer.external();
+      this.post({ type: "error", message: own
+        ? `構成図のサーバーにつながりません (${url})。「d2v: 構成図のサーバーを起動し直す」`
+        : `構成図のサーバーにつながりません (${url})。設定 d2v.diagramServerUrl のサーバーが動いているか確かめてください` });
       if (!this.notified) {
         this.notified = true;
-        void vscode.window.showWarningMessage(`d2v: 構成図のサーバーにつながりません (${url})`, "サーバーを起動")
-          .then((a) => { if (a) { void vscode.commands.executeCommand("d2v.startDiagramServer"); } });
+        void vscode.window.showWarningMessage(`d2v: 構成図のサーバーにつながりません (${url})`, own ? "起動し直す" : "設定を開く")
+          .then((a) => {
+            if (a === "起動し直す") { void vscode.commands.executeCommand("d2v.startDiagramServer"); }
+            if (a === "設定を開く") { void vscode.commands.executeCommand("workbench.action.openSettings", "d2v.diagramServerUrl"); }
+          });
       }
       return;
     }
@@ -315,23 +333,26 @@ export class DiagramPreviewPanel {
 /** 拡張の activate から呼ぶ: コマンドとイベントを登録する。 */
 export function registerDiagramPreview(context: vscode.ExtensionContext): void {
   const diagnostics = vscode.languages.createDiagnosticCollection("d2v-sites");
-  let terminal: vscode.Terminal | undefined;
   context.subscriptions.push(
     diagnostics,
+    diagramServer,
     vscode.commands.registerCommand("d2v.openDiagramPreview", () => {
       DiagramPreviewPanel.createOrShow(context, diagnostics).schedule(true);
     }),
-    vscode.commands.registerCommand("d2v.startDiagramServer", () => {
-      const doc = vscode.window.activeTextEditor?.document;
-      const notation = substitute(String(cfg().get("notationPath", "")), doc);
-      const port = new URL(diagramServerUrl()).port || "8001";
-      let cmd = substitute(String(cfg().get("diagramServerCommand", "uv run python -m d2v.diagram.serve")), doc);
-      cmd += ` --port ${port}` + (notation ? ` --notation "${notation}"` : "");
-      if (!terminal || terminal.exitStatus !== undefined) {
-        terminal = vscode.window.createTerminal({ name: "d2v 構成図のサーバー", cwd: substitute(String(cfg().get("diagramServerCwd", "")), doc) || undefined });
+    vscode.commands.registerCommand("d2v.startDiagramServer", async () => {
+      if (diagramServer.external()) {
+        void vscode.window.showInformationMessage(
+          "d2v: 設定 d2v.diagramServerUrl のサーバーを使っています。拡張に起動させるには、この設定を空にしてください。");
+        return;
       }
-      terminal.show(true);
-      terminal.sendText(cmd);
+      try {
+        const url = await diagramServer.restart();
+        void vscode.window.showInformationMessage(`d2v: 構成図のサーバーを起動し直しました (${url})`);
+        DiagramPreviewPanel.current?.schedule(true);
+      } catch (e) {
+        diagramServer.showLog();
+        void vscode.window.showErrorMessage(`d2v: ${(e as Error).message}`);
+      }
     }),
     vscode.window.onDidChangeTextEditorSelection((e) => {
       if (DiagramPreviewPanel.current && looksLikeModel(e.textEditor.document)) {
@@ -347,6 +368,7 @@ export function registerDiagramPreview(context: vscode.ExtensionContext): void {
     vscode.workspace.onDidCloseTextDocument((doc) => diagnostics.delete(doc.uri)),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("d2v")) {
+        diagramServer.reset();
         DiagramPreviewPanel.current?.schedule(true);
       }
     })

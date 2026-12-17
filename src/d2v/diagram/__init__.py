@@ -70,10 +70,11 @@ def views(model: dict, *, notation: dict, site: str | None = None, aggregate: bo
 
 def render(model: dict, *, notation: dict, site: str | None = None, overlay: dict | None = None,
            positions: dict | None = None, aggregate: bool = True, title: str | None = None,
-           view: str = "site", zone: str | None = None, device: str | None = None, layer: str | None = None,
-           building: str | None = None, floor: str | None = None) -> Diagram:
+           view: str = "site", zone: str | None = None, device: "str | list[str] | None" = None, layer: str | None = None,
+           building: str | None = None, floor: str | None = None, hops: int = 1) -> Diagram:
     """拠点の図を描く。site を省くとモデルの機器すべて。view="zones" はゾーンの概要、view="zone" は 1 つのゾーン、
-    view="device" は機器 device と直につながる相手 (段 3。端末はまとめない)。
+    view="device" は機器 device と直につながる相手 (段 3。端末はまとめない)。device に複数の機器、hops に 0 か 2 以上を
+    渡すと、その機器たちから hops 本の線でたどれる相手まで (エディタのフォーカスプレビュー)。
     layer (l2・l3・routing) を付けると、同じ配置の上にそのレイヤーを重ねる (layers.py)。
     view="floors" はフロアの 2.5D (floors.py。位置は保存しない)、view="floor" は building・floor の 1 フロアの 2D。
     view="wide" は広域の図 (段 1。拠点と回線。wide.py)。"""
@@ -97,7 +98,7 @@ def render(model: dict, *, notation: dict, site: str | None = None, overlay: dic
     if view == "floor":
         g = restrict_floor(g, building or "", floor or "")
     elif view == "device":
-        g = neighborhood(g, device or "")
+        g = neighborhood(g, device or "", hops)
     elif view == "zones":
         g = zone_overview(g)
     elif view == "zone":

@@ -72,3 +72,11 @@ body {
   opacity: 0.9;
   color: var(--vscode-errorForeground, #f48771);
 }
+
+/* 図は表記の規約の色 (白地で決めてある) で描くので、図の部分だけ白地にする */
+#diagram { background: #fff; }
+#diagram .hint { color: #666; opacity: 1; }
+#diagram .hint.error { color: #c72e2e; }
+[data-host] { cursor: pointer; }
+/* 注目の機器: 色は規約が意味に使うので変えず、アイコンの周りを光らせる (構成図のプレビューと同じ) */
+.d2v-focus .icon { filter: drop-shadow(0 0 3px #e8a200) drop-shadow(0 0 3px #e8a200); }

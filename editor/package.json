@@ -16,7 +16,8 @@
   "activationEvents": [
     "onLanguage:yaml",
     "onCommand:d2v.openDiagramPreview",
-    "onCommand:d2v.startDiagramServer"
+    "onCommand:d2v.startDiagramServer",
+    "onCommand:d2v.openFocusPreview"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -28,7 +29,7 @@
       },
       {
         "command": "d2v.startDiagramServer",
-        "title": "d2v: 構成図のサーバーを起動",
+        "title": "d2v: 構成図のサーバーを起動し直す",
         "category": "d2v"
       },
       {
@@ -53,7 +54,7 @@
       },
       {
         "command": "d2v.startServer",
-        "title": "d2v: サーバーを起動",
+        "title": "d2v: design lint のサーバー (フル) を起動",
         "category": "d2v"
       }
     ],
@@ -96,7 +97,7 @@
         "d2v.serverUrl": {
           "type": "string",
           "default": "http://127.0.0.1:8000",
-          "description": "d2v serve（FastAPI）のベース URL。`python main.py serve` の待ち受け先に合わせてください。"
+          "description": "フルの d2v serve（FastAPI）のベース URL。design lint (/api/lint) に使う。プレビューは d2v.diagramServerUrl。"
         },
         "d2v.hops": {
           "type": "integer",
@@ -139,20 +140,15 @@
           "default": false,
           "description": "topology YAML をアクティブにしたとき自動でフォーカスプレビューを開く。"
         },
-        "d2v.diagramServerUrl": {
-          "type": "string",
-          "default": "http://127.0.0.1:8001",
-          "description": "構成図のプレビューのサーバー (`python -m d2v.diagram.serve`)。フルの `python main.py serve` でもよい (同じ /api/diagram/preview)。"
-        },
-        "d2v.diagramServerCommand": {
-          "type": "string",
-          "default": "uv run python -m d2v.diagram.serve",
-          "description": "「d2v: 構成図のサーバーを起動」で実行するコマンド (--port と --notation は付け足す)。"
-        },
-        "d2v.diagramServerCwd": {
+        "d2v.pythonPath": {
           "type": "string",
           "default": "",
-          "description": "構成図のサーバーを起動するフォルダ (d2v のリポジトリ)。${workspaceFolder} が使える。空なら端末の既定。"
+          "description": "構成図のサーバーを動かす Python (d2v を入れたもの。例: configbrain2 の .venv/bin/python)。空ならワークスペースの .venv/bin/python、無ければ python3。拡張がこの Python でサーバーを起動・停止する。"
+        },
+        "d2v.diagramServerUrl": {
+          "type": "string",
+          "default": "",
+          "description": "空 (既定) なら拡張が構成図のサーバーを自分で起動する。自分で起動したサーバー (`python -m d2v.diagram.serve`・フルの `python main.py serve`) を使うときだけ、その URL を書く。"
         },
         "d2v.notationPath": {
           "type": "string",
@@ -195,11 +191,19 @@
   "scripts": {
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
-    "watch": "tsc -watch -p ./"
+    "watch": "tsc -watch -p ./",
+    "package": "vsce package --no-dependencies --skip-license -o d2v-editor.vsix",
+    "install-local": "npm run package && code --install-extension d2v-editor.vsix --force"
   },
   "devDependencies": {
     "@types/node": "^18.19.0",
     "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^4.1.1",
     "typescript": "^5.4.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/takamitsu-iida/d2v.git",
+    "directory": "editor"
   }
 }

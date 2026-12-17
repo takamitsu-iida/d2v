@@ -1,0 +1,8 @@
+# .vsix に入れないもの (入れるのは out/・media/・snippets/・package.json・README.md)
+src/**
+node_modules/**
+.vscode/**
+tsconfig.json
+**/*.map
+**/*.ts
+*.vsix

@@ -195,3 +195,48 @@ def preview(text: str, line: int | None, *, notation: dict, model: dict | None =
 def _site_ids(model: dict) -> set[str]:
     return {str(s.get("site-id")) for s in ((model["network-model"].get("sites") or {}).get("site") or [])
             if isinstance(s, dict) and s.get("site-id")} | set(device_sites(model)[0].values())
+
+
+def focus(text: str, line: int | None, *, notation: dict, hops: int = 1, focus_ids: list[str] | None = None,
+          model: dict | None = None) -> dict:
+    """フォーカスプレビュー: カーソルの機器 (接続の中なら両端) と、そこから hops 本の線でたどれる相手の図。
+    カーソルが機器・接続の外なら、上で最も近い機器・接続のブロック。描き方は機器の周りの図と同じ (Graphviz は使わない)。
+    返す形は前の /api/focus/preview と同じ: {"svg", "focus", "context", "hops", "device_lines", "not_found", "message",
+    "spans" (行は 1 始まり、[start, end])}。svg が None のときは message に理由 (拡張は前の図を残す)。"""
+    from d2v import edit_assist
+
+    hops = max(0, min(int(hops), 5))
+    spans_raw, device_lines = edit_assist._parse_spans(text)
+    base: dict[str, Any] = {"svg": None, "focus": list(focus_ids or []), "context": "explicit", "hops": hops,
+                            "device_lines": device_lines, "not_found": [], "message": None, "warnings": [],
+                            "spans": [{"start": s.start + 1, "end": s.end, "focus_ids": s.focus_ids} for s in spans_raw]}
+    if not base["focus"] and line:
+        res = edit_assist.resolve_focus(text, line)
+        base["focus"], base["context"] = list(res.focus_ids), res.context
+    if not base["focus"]:
+        base["message"] = "注目する機器を決められません (機器か接続の中にカーソルを置く)"
+        return base
+    if model is None:
+        try:
+            model = yaml.safe_load(text)
+        except yaml.YAMLError:
+            base["message"] = "YAML を読めません (編集の途中)"
+            return base
+    if not isinstance(model, dict) or not isinstance(model.get("network-model"), dict):
+        base["message"] = "network-model がありません"
+        return base
+    ds, _ = device_sites(model)
+    missing = [f for f in base["focus"] if f not in ds]
+    if missing:
+        base["not_found"] = missing
+        base["message"] = f"モデルに無い機器: {', '.join(missing)}"
+        return base
+    title = "・".join(base["focus"]) + (f" の周り ({hops} ホップ)" if hops != 1 else " の周り")
+    try:
+        d = render(model, notation=notation, view="device", device=base["focus"], hops=hops, title=title)
+    except (KeyError, ValueError, TypeError) as e:          # 編集の途中の欠けたモデル
+        base["message"] = f"描けません: {e}"
+        return base
+    base["svg"] = d.svg
+    base["warnings"] = list(d.warnings)
+    return base

@@ -476,59 +476,6 @@ class DiffHandler:
         }
 
 
-class FocusPreviewHandler:
-    """集中図ライブプレビューのビジネスロジック。"""
-
-    def handle(
-        self,
-        model,
-        text: str,
-        focus_ids: list[str],
-        line: int | None,
-        hops: int,
-    ) -> dict:
-        import tempfile
-
-        from d2v import edit_assist, renderer
-
-        context = "explicit"
-        device_lines: dict[str, int] = {}
-        if not focus_ids and line is not None:
-            res = edit_assist.resolve_focus(text, line)
-            focus_ids = res.focus_ids
-            context = res.context
-            device_lines = res.device_lines
-        spans_raw, device_lines_parsed = edit_assist._parse_spans(text)
-        if not device_lines:
-            device_lines = device_lines_parsed
-
-        base: dict = {
-            "svg": None, "focus": focus_ids, "context": context,
-            "hops": hops, "device_lines": device_lines,
-            "not_found": [], "message": None,
-            "spans": [
-                {"start": s.start + 1, "end": s.end, "focus_ids": s.focus_ids}
-                for s in spans_raw
-            ],
-        }
-        if not focus_ids:
-            base["message"] = "注目ノードを特定できませんでした。"
-            return base
-        missing = [f for f in focus_ids if f not in model.device_map]
-        if missing:
-            base["not_found"] = missing
-            base["message"] = f"存在しない device-id: {', '.join(missing)}"
-            return base
-        dot_code = partitioner.build_focus_dot(model, focus_ids, hops)
-        if dot_code is None:
-            base["message"] = "集中図を生成できませんでした。"
-            return base
-        with tempfile.TemporaryDirectory() as tmp:
-            img = renderer.render(dot_code, Path(tmp), stem="focus", fmt="svg")
-            base["svg"] = img.read_text(encoding="utf-8")
-        return base
-
-
 class LintHandler:
     """design lint のビジネスロジック。"""
 

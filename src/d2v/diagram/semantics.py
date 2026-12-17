@@ -583,25 +583,38 @@ def zone_overview(g: SiteGraph) -> SiteGraph:
 # ---------------------------------------------------------------------------
 # 機器の周りの図 (段 3): 1 台と、直につながる相手。組の相手も入れる
 
-def neighborhood(g: SiteGraph, nid: str) -> SiteGraph:
-    """nid の機器と、直につながる相手 (まとめた端末・外の網を含む)。組の相手も、つながっていなくても入れる。"""
-    if nid not in g.nodes:
-        hit = [k for k, n in g.nodes.items() if nid in (n.members or [])]
+def neighborhood(g: SiteGraph, nid: "str | list[str]", hops: int = 1) -> SiteGraph:
+    """注目の機器 nid (1 台か複数) と、そこから hops 本の線でたどれる相手 (まとめた端末・外の網を含む)。
+    注目の機器の組の相手は、つながっていなくても入れる。hops=0 は注目の機器と組の相手だけ。
+    残す線は、内側から外へたどった線 (いちばん外側の機器どうしの線は入れない) と、組の 2 台の間の線。"""
+    def find(x: str) -> str:
+        if x in g.nodes:
+            return x
+        hit = [k for k, n in g.nodes.items() if x in (n.members or [])]
         if not hit:
-            raise KeyError(f"図に機器 {nid} がありません")
-        nid = hit[0]
-    keep = {nid}
-    for lk in g.links:
-        if nid in (lk.a, lk.b):
-            keep |= {lk.a, lk.b}
-    for a, b in g.pairs:
-        if nid in (a, b):
-            keep |= {a, b}
-    nodes = {k: g.nodes[k] for k in keep}
-    links = [lk for lk in g.links if lk.a in keep and lk.b in keep and nid in (lk.a, lk.b)]
+            raise KeyError(f"図に機器 {x} がありません")
+        return hit[0]
+
+    focus = [find(x) for x in ([nid] if isinstance(nid, str) else list(nid))]
+    if not focus:
+        raise KeyError("注目の機器がありません")
+    h = max(0, int(hops))
+    dist = {f: 0 for f in focus}
+    frontier = list(focus)
+    for d in range(1, h + 1):
+        nxt = []
+        for lk in g.links:
+            for x, y in ((lk.a, lk.b), (lk.b, lk.a)):
+                if x in frontier and y not in dist:
+                    dist[y] = d
+                    nxt.append(y)
+        frontier = nxt
+    links = [lk for lk in g.links if lk.a in dist and lk.b in dist and min(dist[lk.a], dist[lk.b]) < h]
+    keep = set(dist) | {y for a, b in g.pairs for x, y in ((a, b), (b, a)) if x in focus}
     # 組の 2 台の間の線は残す (冗長の様子が分かるように)
     links += [lk for lk in g.links if lk not in links and {lk.a, lk.b} <= keep and
               any({lk.a, lk.b} == {a, b} for a, b in g.pairs)]
+    nodes = {k: g.nodes[k] for k in keep}
     pairs = [(a, b) for a, b in g.pairs if a in keep and b in keep]
     return SiteGraph(nodes=nodes, links=sorted(links, key=lambda x: natural_key(x.id)), pairs=pairs,
                      tiers=g.tiers, tier_names=g.tier_names, bands=g.bands, band_names=g.band_names,
