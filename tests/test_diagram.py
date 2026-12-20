@@ -207,6 +207,18 @@ def test_layers():
     assert annotate(m2, r.graph, "l2").empty
 
 
+def test_layer_notes():
+    """呼び出し側が添える文字 (notes): リンクのサブネットの後ろと機器の文字の後ろ。d2v は意味を解かない。"""
+    m = _m("sample_srv6_lab.yaml")
+    plain = render(m, notation=NOTATION, layer="l3")
+    i, text = next(iter(plain.layer.links.items()))
+    net = text.split(" / ")[0]
+    d = render(m, notation=NOTATION, layer="l3", notes={"subnets": {net: "[リンク]"}, "nodes": {"PE1": "! 番号", "nobody": "x"}})
+    assert d.layer.links[i].split(" / ")[0] == f"{net} [リンク]" and "[リンク]" in d.svg
+    assert d.layer.nodes["PE1"].endswith(" · ! 番号") or d.layer.nodes["PE1"] == "! 番号"
+    assert "nobody" not in d.layer.nodes
+
+
 def test_vrf_layer():
     from d2v.diagram import layers_of
     m = _m("sample_srv6_lab.yaml")

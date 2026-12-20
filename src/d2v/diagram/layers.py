@@ -312,10 +312,25 @@ def _vrf(nm: _D, g: SiteGraph, name: str) -> LayerInfo:
     return info
 
 
-def annotate(model: _D, g: SiteGraph, layer: str) -> LayerInfo:
+def annotate(model: _D, g: SiteGraph, layer: str, notes: _D | None = None) -> LayerInfo:
+    """notes は呼び出し側が添える文字 (d2v は意味を解かない): {"subnets": {サブネット: 文字}, "nodes": {機器: 文字}}。
+    subnets はリンクのサブネットの後ろに、nodes は機器の文字の後ろに足す (例: configbrain のアドレスポリシーの部分の名前)。"""
     nm = _nm(model)
     if layer.startswith("vrf:"):
-        return _vrf(nm, g, layer[4:])
-    if layer not in LAYERS:
+        info = _vrf(nm, g, layer[4:])
+    elif layer not in LAYERS:
         raise ValueError(f"レイヤー {layer} はありません ({', '.join(LAYERS)}・vrf:<名前>)")
-    return {"l2": _l2, "l3": _l3, "routing": _routing}[layer](nm, g)
+    else:
+        info = {"l2": _l2, "l3": _l3, "routing": _routing}[layer](nm, g)
+    return _add_notes(info, g, notes) if notes else info
+
+
+def _add_notes(info: LayerInfo, g: SiteGraph, notes: _D) -> LayerInfo:
+    subs = {str(k): str(v) for k, v in (notes.get("subnets") or {}).items() if v}
+    if subs:
+        for i, text in list(info.links.items()):
+            info.links[i] = " / ".join(f"{t} {subs[t]}" if t in subs else t for t in text.split(" / "))
+    for d, text in (notes.get("nodes") or {}).items():
+        if d in g.nodes and text:
+            info.nodes[d] = " · ".join(x for x in (info.nodes.get(d), str(text)) if x)
+    return info
