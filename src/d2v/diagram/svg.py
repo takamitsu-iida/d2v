@@ -53,11 +53,54 @@ def _cloud(cx: float, cy: float, w: float = 54, h: float = 30) -> str:
             f'a{h * .32:.1f},{h * .32:.1f} 0 0 1 {w * .05:.1f},{h * .68:.1f} z"/>')
 
 
+# 立体の形の上面・側面の淡い塗り。色は親の g の color (= 線の色) を薄めて使うので、
+# 色の意味 (ゾーン・レイヤー) は線と同じで、種類ごとの色は持たない
+_TOP = 'stroke="none" fill="currentColor" fill-opacity="0.14"'
+_SIDE = 'stroke="none" fill="currentColor" fill-opacity="0.28"'
+
+
+def _box3d(x0: float, y0: float, x1: float, y1: float, d: float, dash: str) -> str:
+    """正面 (x0,y0)-(x1,y1) に、右上へ奥行き d の上面・側面を付けた箱。
+
+    面ごとの多角形を重ねて線を引くと、鋭い角 (上面と側面の継ぎ目) で線の継ぎ目が
+    尖ってはみ出す。そこで塗りは面ごと・線は外形 1 本と内側の稜線に分け、継ぎ目を丸める。
+    """
+    r = 2.5      # 外形の角の丸み
+    outline = (f"M{x0},{y0 + r} L{x0},{y0} L{x0 + d},{y0 - d} L{x1 + d - r},{y0 - d} "
+               f"Q{x1 + d},{y0 - d} {x1 + d},{y0 - d + r} L{x1 + d},{y1 - d} L{x1},{y1} "
+               f"L{x0 + r},{y1} Q{x0},{y1} {x0},{y1 - r} Z")
+    top = f"{x0},{y0} {x0 + d},{y0 - d} {x1 + d},{y0 - d} {x1},{y0}"
+    side = f"{x1},{y0} {x1 + d},{y0 - d} {x1 + d},{y1 - d} {x1},{y1}"
+    edges = f"M{x0},{y0} H{x1} V{y1} M{x1},{y0} L{x1 + d},{y0 - d}"
+    return (f'<path d="{outline}" stroke="none"/>'
+            f'<polygon points="{top}" {_TOP}/><polygon points="{side}" {_SIDE}/>'
+            f'<g stroke-linejoin="round" stroke-linecap="round" fill="none"{dash}>'
+            f'<path d="{outline}"/><path d="{edges}"/></g>')
+
+
+def _arrow(x0: float, y0: float, x1: float, y1: float, h: float = 3.5) -> str:
+    """(x0,y0) から (x1,y1) への矢印 (開いた矢じり) の path の d。"""
+    dx, dy = x1 - x0, y1 - y0
+    n = math.hypot(dx, dy) or 1.0
+    ux, uy = dx / n, dy / n
+    bx, by = x1 - ux * h, y1 - uy * h
+    w = h * 0.8
+    return (f"M{x0:.1f},{y0:.1f} L{x1:.1f},{y1:.1f} "
+            f"M{bx - uy * w:.1f},{by + ux * w:.1f} L{x1:.1f},{y1:.1f} L{bx + uy * w:.1f},{by - ux * w:.1f}")
+
+
 def _icon(shape: _D, cx: float, cy: float) -> str:
-    """規約の shapes の 1 項目をアイコンにする (中心 cx, cy)。塗り・線の色は親の g で決める。"""
+    """規約の shapes の 1 項目をアイコンにする (中心 cx, cy)。塗り・線の色は親の g で決める。
+
+    大きさはおよそ幅 44・高さ 34 に収める (ノードの名前の文字に重ならない)。
+    cylinder・box-3d・tower・monitor はネットワーク構成図で広く使われる形
+    (ルータの円筒、スイッチの平たい箱など) を線で描いたもの。印 (mark) は形の正面
+    (face) の中に描く。
+    """
     sh = shape.get("shape", "rect")
     dash = ' stroke-dasharray="4 3"' if shape.get("dashed") else ""
     parts = []
+    face = (cx - 22, cy - 13, cx + 22, cy + 13)      # 印を描く面 (x0, y0, x1, y1)
     if sh == "circle":
         parts.append(f'<circle cx="{cx}" cy="{cy}" r="16"{dash}/>')
     elif sh == "hexagon":
@@ -73,20 +116,80 @@ def _icon(shape: _D, cx: float, cy: float) -> str:
     elif sh == "house":
         parts.append(f'<polygon points="{cx - 18},{cy - 2} {cx},{cy - 17} {cx + 18},{cy - 2} {cx + 14},{cy - 2} '
                      f'{cx + 14},{cy + 15} {cx - 14},{cy + 15} {cx - 14},{cy - 2}"{dash}/>')
+    elif sh == "cylinder":
+        # 円筒 (パック型): 胴の側面 → 上面の楕円。印は上面に描く
+        rx, ry, top, bot = 22, 8, cy - 7, cy + 8
+        parts.append(f'<path d="M{cx - rx},{top} V{bot} A{rx},{ry} 0 0 0 {cx + rx},{bot} V{top}"{dash}/>'
+                     f'<path d="M{cx - rx},{top} V{bot} A{rx},{ry} 0 0 0 {cx + rx},{bot} V{top}" {_SIDE}/>'
+                     f'<ellipse cx="{cx}" cy="{top}" rx="{rx}" ry="{ry}"{dash}/>'
+                     f'<ellipse cx="{cx}" cy="{top}" rx="{rx}" ry="{ry}" {_TOP}/>')
+        face = (cx - rx, top - ry, cx + rx, top + ry)
+    elif sh == "box-3d":
+        # 平たい箱: 正面 + 上面・側面 (スイッチ・ファイアウォール・ロードバランサ)
+        x0, y0, x1, y1 = cx - 22, cy - 9, cx + 16, cy + 15
+        parts.append(_box3d(x0, y0, x1, y1, 6, dash))
+        face = (x0, y0, x1, y1)
+    elif sh == "tower":
+        # タワー型の筐体 (サーバー)
+        x0, y0, x1, y1 = cx - 11, cy - 11, cx + 6, cy + 17
+        parts.append(_box3d(x0, y0, x1, y1, 5, dash))
+        face = (x0, y0, x1, y1)
+    elif sh == "monitor":
+        # PC: モニタ + スタンド + 台座 (端末)
+        parts.append(f'<rect x="{cx - 20}" y="{cy - 16}" width="40" height="26" rx="2"{dash}/>'
+                     f'<rect x="{cx - 16}" y="{cy - 12}" width="32" height="18" {_TOP}/>'
+                     f'<path fill="none" d="M{cx - 3},{cy + 10} L{cx - 5},{cy + 15} M{cx + 3},{cy + 10} '
+                     f'L{cx + 5},{cy + 15} M{cx - 11},{cy + 16} H{cx + 11}"/>')
+        face = (cx - 16, cy - 12, cx + 16, cy + 6)
     else:
         parts.append(f'<rect x="{cx - 22}" y="{cy - 13}" width="44" height="26" rx="3"{dash}/>')
-    mark = shape.get("mark")
+    parts.append(_mark(shape.get("mark"), face))
+    return '<g stroke-linejoin="round">' + "".join(parts) + "</g>"
+
+
+def _mark(mark: Any, face: tuple[float, float, float, float]) -> str:
+    """形の正面 face (x0, y0, x1, y1) に描く印。もとの印は幅 44・高さ 26 の面を基準にした絵。"""
+    if not mark:
+        return ""
+    x0, y0, x1, y1 = face
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    sx, sy = (x1 - x0) / 44, (y1 - y0) / 26
+
+    def X(v: float) -> str:
+        return f"{cx + v * sx:g}"
+
+    def Y(v: float) -> str:
+        return f"{cy + v * sy:g}"
+
     m = 'class="mk" fill="none"'
     if mark == "arrows-cross":
-        parts.append(f'<path {m} d="M{cx - 8},{cy - 8} L{cx + 8},{cy + 8} M{cx + 8},{cy - 8} L{cx - 8},{cy + 8}"/>')
-    elif mark == "arrows-parallel":
-        parts.append(f'<path {m} d="M{cx - 13},{cy - 4} L{cx + 13},{cy - 4} M{cx + 9},{cy - 7} L{cx + 13},{cy - 4} '
-                     f'L{cx + 9},{cy - 1} M{cx + 13},{cy + 4} L{cx - 13},{cy + 4} M{cx - 9},{cy + 1} '
-                     f'L{cx - 13},{cy + 4} L{cx - 9},{cy + 7}"/>')
-    elif mark == "brick":
-        parts.append(f'<path {m} d="M{cx - 22},{cy - 4} H{cx + 22} M{cx - 22},{cy + 5} H{cx + 22} '
-                     f'M{cx - 6},{cy - 13} V{cy - 4} M{cx + 8},{cy - 4} V{cy + 5} M{cx - 6},{cy + 5} V{cy + 13}"/>')
-    return "".join(parts)
+        return f'<path {m} d="M{X(-8)},{Y(-8)} L{X(8)},{Y(8)} M{X(8)},{Y(-8)} L{X(-8)},{Y(8)}"/>'
+    if mark == "arrows-parallel":
+        return (f'<path {m} d="M{X(-13)},{Y(-4)} L{X(13)},{Y(-4)} M{X(9)},{Y(-7)} L{X(13)},{Y(-4)} '
+                f'L{X(9)},{Y(-1)} M{X(13)},{Y(4)} L{X(-13)},{Y(4)} M{X(-9)},{Y(1)} '
+                f'L{X(-13)},{Y(4)} L{X(-9)},{Y(7)}"/>')
+    if mark == "brick":
+        return (f'<path {m} d="M{X(-22)},{Y(-4)} H{X(22)} M{X(-22)},{Y(5)} H{X(22)} '
+                f'M{X(-6)},{Y(-13)} V{Y(-4)} M{X(8)},{Y(-4)} V{Y(5)} M{X(-6)},{Y(5)} V{Y(13)}"/>')
+    hx, hy = (x1 - x0) / 2, (y1 - y0) / 2
+    if mark == "arrows-x":
+        # 上面の X 字の 4 本の矢印 (外向き 2・内向き 2)。ルータの慣習の絵
+        ax, ay, bx, by = hx * 0.2, hy * 0.2, hx * 0.72, hy * 0.72
+        d = " ".join((_arrow(cx + ax, cy - ay, cx + bx, cy - by), _arrow(cx - ax, cy + ay, cx - bx, cy + by),
+                      _arrow(cx - bx, cy - by, cx - ax, cy - ay), _arrow(cx + bx, cy + by, cx + ax, cy + ay)))
+        return f'<path {m} d="{d}"/>'
+    if mark == "arrows-fan":
+        # 1 本の入力が 3 本に分かれる矢印 (負荷分散)
+        sx0, hub, ex = cx - hx * 0.8, cx - hx * 0.25, cx + hx * 0.8
+        d = (f"M{sx0:.1f},{cy:.1f} H{hub:.1f} "
+             + " ".join(_arrow(hub, cy, ex, cy + dy) for dy in (-hy * 0.6, 0, hy * 0.6)))
+        return f'<path {m} d="{d}"/><circle cx="{hub:.1f}" cy="{cy:.1f}" r="1.6" fill="currentColor" stroke="none"/>'
+    if mark == "bays":
+        # ドライブベイ 2 段 + 電源の印 (サーバー)
+        l, r = x0 + 3.5, x1 - 3.5
+        return (f'<path {m} d="M{l:.1f},{y0 + 5:.1f} H{r:.1f} M{l:.1f},{y0 + 9.5:.1f} H{r:.1f}"/>'
+                f'<circle cx="{cx:.1f}" cy="{y1 - 5:.1f}" r="1.6" fill="currentColor" stroke="none"/>')
+    return ""
 
 
 def _shape_key(n: Node, shapes: _D) -> str:
@@ -293,7 +396,7 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
                           f'<text class="bt" x="{bx:.1f}" y="{fy + 4:.1f}">{_e((marks.get(s) or {}).get("badge", "?"))}</text>')
         label1, label2 = names[nid]
         out.append(f'<g class="node" {attrs}><title>{_e(chr(10).join(tip))}</title>{frame}'
-                   f'<g class="icon" stroke="{stroke}" fill="{fill}" stroke-width="1.8">{icon}</g>'
+                   f'<g class="icon" stroke="{stroke}" color="{stroke}" fill="{fill}" stroke-width="1.8">{icon}</g>'
                    f'<text class="nl" x="{x:.1f}" y="{y + 19:.1f}">{_e(label1)}</text>'
                    + (f'<text class="ns" x="{x:.1f}" y="{y + 32:.1f}">{_e(label2)}</text>' if label2 else "")
                    + ("".join(f'<text class="ly lyn" x="{x:.1f}" y="{y + (45 if label2 else 32) + k * 13:.1f}" fill="{lcol}">'
@@ -381,7 +484,7 @@ def _legend(notation: _D, used: dict[str, set], zcol: dict[str, str], width: flo
         if k == "l3":
             g = '<text class="l3" x="0" y="4">L3</text>'
         else:
-            g = f'<g stroke="#666" fill="#fff" stroke-width="1.5" transform="scale(0.55)">{_icon(shapes[k], 0, 0)}</g>'
+            g = f'<g stroke="#666" color="#666" fill="#fff" stroke-width="1.5" transform="scale(0.55)">{_icon(shapes[k], 0, 0)}</g>'
         cells.append((g, _SHAPE_NAMES.get(k, k)))
     for k in [k for k in links_n if k in used["link"]]:
         spec = links_n[k]

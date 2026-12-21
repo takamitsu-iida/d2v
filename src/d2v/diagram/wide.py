@@ -360,7 +360,7 @@ def render_wide(model: _D, notation: _D, *, overlay: dict[str, Any] | None = Non
             used["shape"].add(sk)
             out.append(f'<g class="node bus" data-external="net:{_e(n)}" data-seg="{si}"><title>{_e(n)}</title>'
                        f'<path d="M{x0 - 40:.1f},{yy:.1f} H{xe:.1f}" stroke="{neutral["frame"]}" stroke-width="5" stroke-linecap="round"/>'
-                       f'<g class="icon" stroke="{neutral["frame"]}" fill="{neutral["fill"]}" stroke-width="1.8">{_icon(shapes[sk], x0 - 100, yy)}</g>'
+                       f'<g class="icon" stroke="{neutral["frame"]}" color="{neutral["frame"]}" fill="{neutral["fill"]}" stroke-width="1.8">{_icon(shapes[sk], x0 - 100, yy)}</g>'
                        f'<text class="bn" x="{x0 - 70:.1f}" y="{yy - 8:.1f}">{_e(_trim(n, 16))}</text></g>')
             tx = x0 - 140                              # SD-WAN の色は雲の下に並べる (拠点の線・網の名前と重ならない)
             for oname, c in tags.get(n) or []:

@@ -228,7 +228,7 @@ def render_floors(g: SiteGraph, notation: _D, *, overlay: dict[str, Any] | None 
         lyl = (f'<text class="ly lyn" x="{cx:.1f}" y="{cy + 32:.1f}" fill="{lcol}">{_e(_trim(layer.nodes[nid], 28))}</text>'
                if layer is not None and layer.nodes.get(nid) else "")
         out.append(f'<g class="node" {attrs}><title>{_e(nid)}{(" (" + _e(n.name) + ")") if n.name and n.name != nid else ""}</title>'
-                   f'<g class="icon" stroke="{stroke}" fill="{neutral["fill"]}" stroke-width="1.8">{icon}</g>{badge}'
+                   f'<g class="icon" stroke="{stroke}" color="{stroke}" fill="{neutral["fill"]}" stroke-width="1.8">{icon}</g>{badge}'
                    f'<text class="nl" x="{cx:.1f}" y="{cy + 19:.1f}">{_e(_trim(name, 22))}</text>{lyl}</g>')
 
     legend, lh = _legend(notation, used, {}, width, layer=(layer.layer, lcol, off) if layer is not None else None)

@@ -202,7 +202,7 @@ def render_concept(model: _D, notation: _D, *, title: str = "") -> tuple[str, li
         sk = "internet" if n == "internet" and "internet" in shapes else "carrier-network"
         used["shape"].add(sk)
         out.append(f'<g class="node" data-external="net:{_e(n)}"><title>{_e(n)}</title>'
-                   f'<g class="icon" stroke="{neutral["frame"]}" fill="{neutral["fill"]}" stroke-width="1.8" '
+                   f'<g class="icon" stroke="{neutral["frame"]}" color="{neutral["frame"]}" fill="{neutral["fill"]}" stroke-width="1.8" '
                    f'transform="translate({nx:.1f},{ny:.1f}) scale(1.4) translate({-nx:.1f},{-ny:.1f})">{_icon(shapes[sk], nx, ny)}</g>'
                    f'<text class="nl" x="{nx:.1f}" y="{ny + 40:.1f}">{_e(n)}</text></g>')
     # 型 (重ねた箱)

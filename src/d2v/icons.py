@@ -19,6 +19,7 @@ DOT 内でのアイコン参照は常に ``<type>.png``（フォーマット非�
 from __future__ import annotations
 
 import base64
+import math
 import re
 from html import escape
 from pathlib import Path
@@ -40,106 +41,179 @@ DEVICE_TYPES = (
     "unknown",
 )
 
-# 種別ごとの基調色（ラベルの淡色ボックス上で映える濃色）
+# 種別ごとの基調色。色相で種別を見分けられる程度に残しつつ、彩度を落として
+# 図の中で浮かない落ち着いた色にしてある（白い記号が読める明るさに留める）。
 _COLOR: dict[str, str] = {
-    "router": "#1A73E8",        # 青
-    "switch": "#12A150",        # 緑
-    "firewall": "#EA4335",      # 赤
-    "server": "#5F6368",        # グレー
-    "host": "#9334E6",          # 紫
-    "load-balancer": "#E37400",  # 橙
-    "unknown": "#9AA0A6",       # 淡グレー
+    "router": "#648DC4",        # 青
+    "switch": "#40A56C",        # 緑
+    "firewall": "#CB7C76",      # 赤
+    "server": "#787A7E",        # グレー
+    "host": "#A174C8",          # 紫
+    "load-balancer": "#C98845",  # 橙
+    "unknown": "#ABAEB1",       # 淡グレー
 }
 
 
 # ---------------------------------------------------------------------------
-# ジオメトリ定義
-# 各プリミティブは dict:
-#   {"t": "rrect", "xy": (x0, y0, x1, y1), "r": 半径, "fill": 塗り, "stroke": 線, "w": 線幅}
-#   {"t": "line",  "xy": (x0, y0, x1, y1), "w": 線幅}
-#   {"t": "poly",  "pts": [(x, y), ...], "fill": 塗り}
-#   {"t": "circle","xy": (cx, cy), "r": 半径, "fill": 塗り, "stroke": 線, "w": 線幅}
-# 色に None を渡すと種別の基調色を用いる。"white" はそのまま白。
+# 色の派生（立体感を出すための明色・暗色）
 # ---------------------------------------------------------------------------
-def _geom(t: str) -> list[dict]:
-    """種別 t のアイコンを構成するプリミティブ列を返す。"""
-    if t == "router":
-        # 円形の筐体 + 左右双方向の矢印（ルーティング）
-        return [
-            {"t": "circle", "xy": (48, 48), "r": 28, "fill": None},
-            {"t": "line", "xy": (32, 48, 64, 48), "w": 5},
-            {"t": "poly", "pts": [(32, 41), (32, 55), (22, 48)], "fill": "base"},
-            {"t": "poly", "pts": [(64, 41), (64, 55), (74, 48)], "fill": "base"},
-        ]
-    if t == "switch":
-        # 端末筐体 + 4 つのポート（スイッチング）
-        prims: list[dict] = [
-            {"t": "rrect", "xy": (10, 40, 86, 66), "r": 6, "fill": None},
-        ]
-        for i in range(4):
-            x = 20 + i * 15
-            prims.append(
-                {"t": "rrect", "xy": (x, 49, x + 9, 57), "r": 1, "fill": "base"}
-            )
-        return prims
-    if t == "firewall":
-        # レンガ壁（外枠 + 横目地 + 千鳥の縦目地）
-        prims = [{"t": "rrect", "xy": (16, 18, 80, 78), "r": 4, "fill": None}]
-        for y in (38, 58):
-            prims.append({"t": "line", "xy": (16, y, 80, y), "w": 4})
-        # 上段・下段の縦目地は左右対称、中段は千鳥
-        prims.append({"t": "line", "xy": (48, 18, 48, 38), "w": 4})
-        prims.append({"t": "line", "xy": (32, 38, 32, 58), "w": 4})
-        prims.append({"t": "line", "xy": (64, 38, 64, 58), "w": 4})
-        prims.append({"t": "line", "xy": (48, 58, 48, 78), "w": 4})
-        return prims
-    if t == "server":
-        # ラック筐体 + 3 スロット + 各スロットの LED
-        prims = [{"t": "rrect", "xy": (26, 14, 70, 82), "r": 5, "fill": None}]
-        for i in range(3):
-            y = 28 + i * 20
-            prims.append({"t": "line", "xy": (26, y + 8, 70, y + 8), "w": 3})
-            prims.append({"t": "circle", "xy": (34, y, ), "r": 3, "fill": None})
-        return prims
-    if t == "host":
-        # モニタ画面 + スタンド + 台座（PC 端末）
-        return [
-            {"t": "rrect", "xy": (14, 20, 82, 60), "r": 4, "fill": None},
-            {"t": "line", "xy": (48, 60, 48, 72), "w": 6},
-            {"t": "line", "xy": (32, 74, 64, 74), "w": 6},
-        ]
-    if t == "load-balancer":
-        # 1 → 3 の分散ツリー（ロードバランサ）
-        return [
-            {"t": "circle", "xy": (48, 22), "r": 9, "fill": None},
-            {"t": "line", "xy": (48, 31, 48, 44), "w": 4},
-            {"t": "line", "xy": (24, 60, 72, 60), "w": 4},
-            {"t": "line", "xy": (24, 52, 24, 60), "w": 4},
-            {"t": "line", "xy": (48, 44, 48, 60), "w": 4},
-            {"t": "line", "xy": (72, 52, 72, 60), "w": 4},
-            {"t": "circle", "xy": (24, 70), "r": 8, "fill": None},
-            {"t": "circle", "xy": (48, 70), "r": 8, "fill": None},
-            {"t": "circle", "xy": (72, 70), "r": 8, "fill": None},
-        ]
-    # unknown: 角丸ボックス + 中央ドット
+def _mix(hex_color: str, other: tuple[int, int, int], ratio: float) -> str:
+    """``hex_color`` を ``other`` へ ``ratio`` だけ寄せた色を返す。"""
+    h = hex_color.lstrip("#")
+    r, g, b = (int(h[i : i + 2], 16) for i in (0, 2, 4))
+    o = other
+    mixed = (round(c + (oc - c) * ratio) for c, oc in zip((r, g, b), o))
+    return "#" + "".join(f"{c:02X}" for c in mixed)
+
+
+def _palette(base: str) -> dict[str, str]:
+    """基調色から、面ごとの塗り（正面・上面・側面）と記号色を作る。"""
+    return {
+        "base": base,                              # 正面
+        "light": _mix(base, (255, 255, 255), 0.35),  # 上面（光が当たる面）
+        "dark": _mix(base, (0, 0, 0), 0.28),        # 側面・胴（影の面）
+        "white": "#FFFFFF",                       # 記号（矢印・目地など）
+    }
+
+
+# ---------------------------------------------------------------------------
+# ジオメトリ定義
+#
+# ネットワーク構成図で広く使われる図記号の語彙に倣う:
+#   router        … 円筒（パック型）の上面に X 字の 4 本矢印
+#   switch        … 平たい箱の正面に左右逆向きの矢印
+#   firewall      … 立体のレンガ壁
+#   server        … タワー型筐体（ドライブベイ + LED）
+#   host          … PC（モニタ + スタンド）
+#   load-balancer … 箱の正面に 1 → 3 へ分かれる矢印
+#   unknown       … 無地の立方体
+# いずれも塗りつぶしの筐体に白い記号を載せ、上面を明るく・側面を暗くして
+# 立体に見せる。表示は 26px 程度と小さいため、記号は太く少なくしてある。
+#
+# 各プリミティブは dict（色は "base" / "light" / "dark" / "white" か #RRGGBB）:
+#   {"t": "rrect",   "xy": (x0, y0, x1, y1), "r": 半径, "fill": 塗り}
+#   {"t": "ellipse", "xy": (cx, cy), "rx": 横半径, "ry": 縦半径, "fill": 塗り}
+#   {"t": "poly",    "pts": [(x, y), ...], "fill": 塗り}
+#   {"t": "line",    "xy": (x0, y0, x1, y1), "w": 線幅, "stroke": 線色, "cap": "round"|"butt"}
+#   {"t": "arrow",   "xy": (x0, y0, x1, y1), "w": 線幅, "head": 矢じりの長さ, "stroke": 色}
+#   {"t": "circle",  "xy": (cx, cy), "r": 半径, "fill": 塗り}
+# arrow は描画時に line + poly（矢じり）へ展開する。終点が矢じりの先端。
+# ---------------------------------------------------------------------------
+def _box(x0: float, y0: float, x1: float, y1: float, depth: float) -> list[dict]:
+    """正面 (x0,y0)-(x1,y1) と右上へ奥行き ``depth`` の上面・側面を持つ箱。"""
+    d = depth
     return [
-        {"t": "rrect", "xy": (22, 22, 74, 74), "r": 10, "fill": None},
-        {"t": "circle", "xy": (48, 48), "r": 6, "fill": None},
+        {"t": "poly", "pts": [(x0, y0), (x0 + d, y0 - d), (x1 + d, y0 - d), (x1, y0)],
+         "fill": "light"},
+        {"t": "poly", "pts": [(x1, y0), (x1 + d, y0 - d), (x1 + d, y1 - d), (x1, y1)],
+         "fill": "dark"},
+        {"t": "rrect", "xy": (x0, y0, x1, y1), "r": 0, "fill": "base"},
     ]
 
 
-def _col(value: object, base: str) -> str:
-    """None は基調色、それ以外はそのまま返す（線色用）。"""
-    return base if value is None else str(value)
+def _geom(t: str) -> list[dict]:
+    """種別 t のアイコンを構成するプリミティブ列を返す。"""
+    W = "white"
+    if t == "router":
+        # 円筒: 底面 → 胴 → 上面 の順に重ね、上面に X 字の矢印（外向き 2・内向き 2）
+        cx, top, bot, rx, ry = 48, 38, 60, 41, 16
+        return [
+            {"t": "ellipse", "xy": (cx, bot), "rx": rx, "ry": ry, "fill": "dark"},
+            {"t": "rrect", "xy": (cx - rx, top, cx + rx, bot), "r": 0, "fill": "dark"},
+            {"t": "ellipse", "xy": (cx, top), "rx": rx, "ry": ry, "fill": "base"},
+            {"t": "arrow", "xy": (55, 34, 74, 27), "w": 5, "head": 10, "stroke": W},
+            {"t": "arrow", "xy": (41, 42, 22, 49), "w": 5, "head": 10, "stroke": W},
+            {"t": "arrow", "xy": (22, 27, 41, 34), "w": 5, "head": 10, "stroke": W},
+            {"t": "arrow", "xy": (74, 49, 55, 42), "w": 5, "head": 10, "stroke": W},
+        ]
+    if t == "switch":
+        # 平たい箱 + 正面に右向き・左向きの矢印（L2 の転送）
+        return _box(6, 38, 74, 74, 14) + [
+            {"t": "arrow", "xy": (14, 49, 66, 49), "w": 5, "head": 11, "stroke": W},
+            {"t": "arrow", "xy": (66, 63, 14, 63), "w": 5, "head": 11, "stroke": W},
+        ]
+    if t == "firewall":
+        # 立体のレンガ壁: 正面に白い目地（横 2 本 + 千鳥の縦目地）
+        x0, y0, x1, y1 = 10, 30, 74, 82
+        rows = (y0, 47, 65, y1)
+        prims = _box(x0, y0, x1, y1, 14)
+        for y in rows[1:3]:
+            prims.append({"t": "line", "xy": (x0, y, x1, y), "w": 3.5, "stroke": W,
+                          "cap": "butt"})
+        for (ya, yb), xs in zip(zip(rows, rows[1:]), ((42,), (26, 58), (42,))):
+            for x in xs:
+                prims.append({"t": "line", "xy": (x, ya, x, yb), "w": 3.5, "stroke": W,
+                              "cap": "butt"})
+        return prims
+    if t == "server":
+        # タワー筐体: ドライブベイ 2 段 + 電源 LED
+        return _box(24, 24, 62, 86, 12) + [
+            {"t": "line", "xy": (31, 37, 55, 37), "w": 5, "stroke": W},
+            {"t": "line", "xy": (31, 49, 55, 49), "w": 5, "stroke": W},
+            {"t": "circle", "xy": (43, 73), "r": 4.5, "fill": W},
+        ]
+    if t == "host":
+        # PC: モニタ（明るい画面）+ スタンド + 台座
+        return [
+            {"t": "rrect", "xy": (8, 12, 88, 64), "r": 6, "fill": "base"},
+            {"t": "rrect", "xy": (15, 19, 81, 57), "r": 2, "fill": "light"},
+            {"t": "poly", "pts": [(40, 64), (56, 64), (60, 76), (36, 76)], "fill": "dark"},
+            {"t": "rrect", "xy": (24, 75, 72, 84), "r": 3, "fill": "base"},
+        ]
+    if t == "load-balancer":
+        # 箱 + 正面に 1 本の入力が 3 本へ分かれる矢印（負荷分散）
+        return _box(6, 34, 74, 82, 14) + [
+            {"t": "line", "xy": (13, 58, 30, 58), "w": 5, "stroke": W},
+            {"t": "circle", "xy": (30, 58), "r": 5, "fill": W},
+            {"t": "arrow", "xy": (30, 58, 67, 42), "w": 4.5, "head": 10, "stroke": W},
+            {"t": "arrow", "xy": (30, 58, 67, 58), "w": 4.5, "head": 10, "stroke": W},
+            {"t": "arrow", "xy": (30, 58, 67, 74), "w": 4.5, "head": 10, "stroke": W},
+        ]
+    # unknown: 無地の立方体
+    return _box(18, 34, 64, 80, 16)
 
 
-def _fill(value: object, base: str) -> str:
-    """塗り色を解決する。None→"none"（塗りなし）, "base"→基調色, それ以外はそのまま。"""
+def _expand(prims: list[dict]) -> list[dict]:
+    """``arrow`` を line + 矢じりの poly へ展開する。"""
+    out: list[dict] = []
+    for p in prims:
+        if p["t"] != "arrow":
+            out.append(p)
+            continue
+        x0, y0, x1, y1 = p["xy"]
+        head = p.get("head", 10)
+        dx, dy = x1 - x0, y1 - y0
+        length = math.hypot(dx, dy) or 1.0
+        ux, uy = dx / length, dy / length      # 進行方向
+        nx, ny = -uy, ux                       # 法線
+        bx, by = x1 - ux * head, y1 - uy * head  # 矢じりの付け根
+        half = head * 0.62
+        out.append({"t": "line", "xy": (x0, y0, bx + ux, by + uy), "w": p.get("w", 4),
+                    "stroke": p.get("stroke"), "cap": "butt"})
+        out.append({"t": "poly", "fill": p.get("stroke"), "pts": [
+            (round(x1, 2), round(y1, 2)),
+            (round(bx + nx * half, 2), round(by + ny * half, 2)),
+            (round(bx - nx * half, 2), round(by - ny * half, 2)),
+        ]})
+    return out
+
+
+def _color(value: object, pal: dict[str, str]) -> str | None:
+    """色名を実色へ解決する。None は「描かない」。"""
     if value is None:
-        return "none"
-    if value == "base":
-        return base
-    return str(value)
+        return None
+    v = str(value)
+    return pal.get(v, v)
+
+
+def _prims(device_type: str) -> tuple[list[dict], dict[str, str]]:
+    t = device_type if device_type in _COLOR else "unknown"
+    return _expand(_geom(t)), _palette(_COLOR[t])
+
+
+def _fmt(v: float) -> str:
+    """SVG 座標の数値表記（整数は小数点なし）。"""
+    return str(int(v)) if float(v).is_integer() else f"{v:g}"
 
 
 # ---------------------------------------------------------------------------
@@ -147,36 +221,41 @@ def _fill(value: object, base: str) -> str:
 # ---------------------------------------------------------------------------
 def render_svg_inner(device_type: str) -> str:
     """アウター ``<svg>`` を除いた内側要素だけを返す（インライン埋め込み用）。"""
-    t = device_type if device_type in _COLOR else "unknown"
-    base = _COLOR[t]
+    prims, pal = _prims(device_type)
+    f = _fmt
     parts: list[str] = []
-    for p in _geom(t):
+    for p in prims:
         kind = p["t"]
-        stroke = _col(p.get("stroke", base), base)
+        fill = _color(p.get("fill"), pal) or "none"
         if kind == "rrect":
             x0, y0, x1, y1 = p["xy"]
-            fill_attr = _fill(p.get("fill"), base)
+            r = p.get("r", 0)
+            rr = f' rx="{f(r)}" ry="{f(r)}"' if r else ""
             parts.append(
-                f'<rect x="{x0}" y="{y0}" width="{x1 - x0}" height="{y1 - y0}" '
-                f'rx="{p["r"]}" ry="{p["r"]}" fill="{fill_attr}" '
-                f'stroke="{stroke}" stroke-width="{p.get("w", 4)}"/>'
+                f'<rect x="{f(x0)}" y="{f(y0)}" width="{f(x1 - x0)}" '
+                f'height="{f(y1 - y0)}"{rr} fill="{fill}"/>'
             )
-        elif kind == "line":
-            x0, y0, x1, y1 = p["xy"]
+        elif kind == "ellipse":
+            cx, cy = p["xy"]
             parts.append(
-                f'<line x1="{x0}" y1="{y0}" x2="{x1}" y2="{y1}" '
-                f'stroke="{stroke}" stroke-width="{p.get("w", 4)}" '
-                'stroke-linecap="round"/>'
+                f'<ellipse cx="{f(cx)}" cy="{f(cy)}" rx="{f(p["rx"])}" '
+                f'ry="{f(p["ry"])}" fill="{fill}"/>'
             )
         elif kind == "poly":
-            pts = " ".join(f"{x},{y}" for x, y in p["pts"])
-            parts.append(f'<polygon points="{pts}" fill="{_fill(p.get("fill"), base)}"/>')
+            pts = " ".join(f"{f(x)},{f(y)}" for x, y in p["pts"])
+            parts.append(f'<polygon points="{pts}" fill="{fill}"/>')
+        elif kind == "line":
+            x0, y0, x1, y1 = p["xy"]
+            stroke = _color(p.get("stroke"), pal) or pal["base"]
+            parts.append(
+                f'<line x1="{f(x0)}" y1="{f(y0)}" x2="{f(x1)}" y2="{f(y1)}" '
+                f'stroke="{stroke}" stroke-width="{f(p.get("w", 4))}" '
+                f'stroke-linecap="{p.get("cap", "round")}"/>'
+            )
         elif kind == "circle":
             cx, cy = p["xy"]
-            fill_attr = _fill(p.get("fill"), base)
             parts.append(
-                f'<circle cx="{cx}" cy="{cy}" r="{p["r"]}" fill="{fill_attr}" '
-                f'stroke="{stroke}" stroke-width="{p.get("w", 4)}"/>'
+                f'<circle cx="{f(cx)}" cy="{f(cy)}" r="{f(p["r"])}" fill="{fill}"/>'
             )
     return "".join(parts)
 
@@ -196,52 +275,52 @@ def render_svg(device_type: str) -> str:
 # PNG 生成（Pillow）
 # ---------------------------------------------------------------------------
 def render_png(device_type: str, size: int = 384) -> "Image.Image":  # noqa: F821
-    """透過 PNG の Pillow Image を返す（ラスタ・高解像度）。"""
+    """透過 PNG の Pillow Image を返す（ラスタ・高解像度）。
+
+    Pillow の描画はアンチエイリアスしないため、4 倍で描いてから縮小する。
+    """
     from PIL import Image, ImageDraw
 
-    t = device_type if device_type in _COLOR else "unknown"
-    base = _COLOR[t]
-    scale = size / CANVAS
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    prims, pal = _prims(device_type)
+    ss = 4
+    big = size * ss
+    scale = big / CANVAS
+    img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
     def s(v: float) -> float:
         return v * scale
 
-    for p in _geom(t):
+    for p in prims:
         kind = p["t"]
-        stroke = _col(p.get("stroke", base), base)
-        w = int(round(s(p.get("w", 4))))
+        fill = _color(p.get("fill"), pal)
         if kind == "rrect":
             x0, y0, x1, y1 = p["xy"]
-            f = _fill(p.get("fill"), base)
-            draw.rounded_rectangle(
-                [s(x0), s(y0), s(x1), s(y1)],
-                radius=s(p["r"]),
-                fill=(None if f == "none" else f),
-                outline=stroke,
-                width=w,
-            )
+            box = [s(x0), s(y0), s(x1), s(y1)]
+            if p.get("r", 0):
+                draw.rounded_rectangle(box, radius=s(p["r"]), fill=fill)
+            else:
+                draw.rectangle(box, fill=fill)
+        elif kind == "ellipse":
+            cx, cy = p["xy"]
+            rx, ry = p["rx"], p["ry"]
+            draw.ellipse([s(cx - rx), s(cy - ry), s(cx + rx), s(cy + ry)], fill=fill)
+        elif kind == "poly":
+            draw.polygon([(s(x), s(y)) for x, y in p["pts"]], fill=fill)
         elif kind == "line":
             x0, y0, x1, y1 = p["xy"]
+            stroke = _color(p.get("stroke"), pal) or pal["base"]
+            w = max(1, int(round(s(p.get("w", 4)))))
             draw.line([s(x0), s(y0), s(x1), s(y1)], fill=stroke, width=w)
-            # 丸キャップを端点の円で近似
-            r = w / 2
-            for cx, cy in ((s(x0), s(y0)), (s(x1), s(y1))):
-                draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=stroke)
-        elif kind == "poly":
-            draw.polygon([(s(x), s(y)) for x, y in p["pts"]], fill=_fill(p.get("fill"), base))
+            if p.get("cap", "round") == "round":
+                r = w / 2
+                for cx, cy in ((s(x0), s(y0)), (s(x1), s(y1))):
+                    draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=stroke)
         elif kind == "circle":
             cx, cy = p["xy"]
             r = p["r"]
-            f = _fill(p.get("fill"), base)
-            draw.ellipse(
-                [s(cx - r), s(cy - r), s(cx + r), s(cy + r)],
-                fill=(None if f == "none" else f),
-                outline=stroke,
-                width=w,
-            )
-    return img
+            draw.ellipse([s(cx - r), s(cy - r), s(cx + r), s(cy + r)], fill=fill)
+    return img.resize((size, size), Image.LANCZOS)
 
 
 def write_assets(directory: Path | None = None) -> Path:

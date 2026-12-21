@@ -27,6 +27,7 @@ approved_versions:
 #   - 構想の図 (views.concept の standard・off-type。段階 5)
 #   - 広域の図の地域の入れ子・折り返し・オーバーレイ (views.wide-area の nest・max-width・overlay。段階 5 の残り)
 #   - SD-WAN の色・システム IP (views.wide-area の sd-wan、layers.routing。2026-12-17)
+#   - 機器の形を構成図で広く使われる絵に寄せた (shapes の router〜unknown。2026-12-21)
 
 # ---------------------------------------------------------------------------
 # 原則: 一つの表現の手段には一つの意味だけを割り当てる
@@ -120,13 +121,15 @@ redundancy:
 # 形 (機器の種類)。ベンダーのアイコンは使わない。塗りは色の意味に使うので、形は輪郭で見分ける
 # ---------------------------------------------------------------------------
 shapes:
-  router:        {shape: circle,        mark: arrows-cross,  note: ルータの慣習に合わせて円}
-  switch:        {shape: rect,          mark: arrows-parallel}
-  firewall:      {shape: rect,          mark: brick}
-  load-balancer: {shape: hexagon}
-  server:        {shape: rect-tall}
-  host:          {shape: rect-small,    rounded: true}
-  unknown:       {shape: rect,          dashed: true,        note: device-type の無い機器}
+  # 形はネットワーク構成図で広く使われる絵 (円筒のルータ・平たい箱のスイッチなど) を線で描く。
+  # 塗りは白と線の色を薄めた上面・側面だけ。種類ごとの色は持たない (2026-12-21)
+  router:        {shape: cylinder,      mark: arrows-x,      note: ルータの慣習に合わせて円筒の上面に X 字の矢印}
+  switch:        {shape: box-3d,        mark: arrows-parallel}
+  firewall:      {shape: box-3d,        mark: brick}
+  load-balancer: {shape: box-3d,        mark: arrows-fan,    note: 1 本が 3 本に分かれる矢印}
+  server:        {shape: tower,         mark: bays,          note: タワー型の筐体}
+  host:          {shape: monitor,       note: PC のモニタ}
+  unknown:       {shape: box-3d,        dashed: true,        note: device-type の無い機器}
   # 機器ではないノード
   carrier-network: {shape: cloud,       note: 回線の network。名前を中に書く}
   internet:        {shape: cloud}
