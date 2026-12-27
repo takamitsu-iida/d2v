@@ -143,7 +143,7 @@ python main.py --input examples/sample_topology_small.yaml
 | `ortho` | 縦と横だけの直交。行の間のレーンを等間隔に分け、インタフェース名は機器の辺にチップで並べる |
 | `auto` | 図に描く機器が少なければ直交、多ければ直線 |
 
-直交のときは、機器を上下の相手の線の出口の真上・真下へ寄せて、まっすぐ下ろせる線をまっすぐにします（保存した位置のある図は動かしません）。折れ点は丸め、線どうしの交差は弧でまたぎ、冗長の組の A 系・B 系へ行く線は同じ高さで折ります。
+直交のときは、機器を上下の相手の線の出口の真上・真下へ寄せて、まっすぐ下ろせる線をまっすぐにします（保存した位置のある図は動かしません）。段を飛ばす線は、ほかの線と交わる数の少ない通り道を通します。折れ点は丸め、線どうしの交差は弧でまたぎ、冗長の組の A 系・B 系へ行く線は同じ高さで折ります。
 
 小さい図・中くらいの図は直交が読みやすく、機器が多くて 1 枚に描く図は直線の方が収まります。`auto` はそれを、図に描く機器の数（端末をまとめた後。外の印を含む）で決めます。規約の `layout.auto-max-nodes`（無ければ 40）までなら直交、超えたら直線です。
 
@@ -169,6 +169,57 @@ python main.py -i examples/sample_topology_large.yaml --focus spine-01 --hops 2 
 python main.py -i examples/sample_topology_large.yaml --focus spine-01 spine-02   # 2 台の周りの和集合
 python main.py -i examples/sample_topology_large.yaml --focus spine-01 spine-02 --hops 0   # 指定した機器だけ
 ```
+
+<br><br>
+
+## 出力例
+
+[`images/`](images/) の図は、同梱のサンプル（`examples/`）を、テスト用の表記の規約で描いたものです。次のコマンドで同じ図が出ます。
+
+```bash
+python main.py -i examples/sample_topology_small.yaml --notation tests/fixtures/notation.yaml --routing auto
+```
+
+### 小規模（7 ノード）
+
+`examples/sample_topology_small.yaml`。`--routing auto` で直交になります。インタフェース名は機器の辺のチップに、線の ID（`L001` など）は線の脇に出ます。`?` の印は、段を機器の種類と名前から推測したことを示します。
+
+![小規模トポロジの構成図](images/sample_topology_small.svg)
+
+### 中規模（23 ノード）
+
+`examples/sample_topology_medium.yaml`。上が直交（`--routing auto`）、下が直線（`--routing straight`）です。
+
+![中規模トポロジの構成図（直交）](images/sample_topology_medium.svg)
+
+![中規模トポロジの構成図（直線）](images/sample_topology_medium_straight.svg)
+
+### 大規模（73 ノード）
+
+`examples/sample_topology_large.yaml`。ゾーンの概要 1 枚と、ゾーンごとの図 10 枚に分かれます。
+
+![大規模トポロジのゾーンの概要](images/sample_topology_large_zones.svg)
+
+ゾーンごとの図の例（DC Core と DC Fabric）です。ほかのゾーンへの線は、破線の枠（外のゾーンの印）につながります。
+
+![DC Core ゾーンの図](images/sample_topology_large_zone-dc-core.svg)
+
+![DC Fabric ゾーンの図](images/sample_topology_large_zone-dc-fabric.svg)
+
+| ゾーン | 図 |
+|--------|----|
+| WAN Edge | [wan-edge](images/sample_topology_large_zone-wan-edge.svg) |
+| Security | [security](images/sample_topology_large_zone-security.svg) |
+| DC Server | [dc-server](images/sample_topology_large_zone-dc-server.svg) |
+| DMZ | [dmz](images/sample_topology_large_zone-dmz.svg) |
+| Campus 棟A / 棟B / 棟C | [bldg-a](images/sample_topology_large_zone-campus-bldg-a.svg) / [bldg-b](images/sample_topology_large_zone-campus-bldg-b.svg) / [bldg-c](images/sample_topology_large_zone-campus-bldg-c.svg) |
+| Management | [management](images/sample_topology_large_zone-management.svg) |
+
+### 機器の周りの図
+
+`--focus spine-01` で、spine-01 と、直につながる相手だけを描きます。
+
+![spine-01 の周りの図](images/sample_topology_large_focus-spine-01-1hop.svg)
 
 <br><br>
 
@@ -349,10 +400,10 @@ output/v2d/
 
 ### 入力サンプル
 
-[`images/`](images/) の図（以前の版の d2v が Graphviz で描いた PNG）を v2d の入力に使えます（往復テスト）。
+[`images/sample_topology_small.png`](images/sample_topology_small.png)（d2v が描いた小規模の図を PNG にしたもの）を v2d の入力に使えます（往復テスト）。
 
 ```bash
-python main.py v2d -i images/sample_topology_small_best.png \
+python main.py v2d -i images/sample_topology_small.png \
   -t examples/sample_topology_small.yaml --rerender
 ```
 
@@ -702,7 +753,7 @@ curl -s -X POST http://127.0.0.1:8000/api/d2v/jobs \
 
 # 例: 画像から YAML を抽出（v2d）
 curl -s -X POST http://127.0.0.1:8000/api/v2d/jobs \
-  -F "image=@images/sample_topology_small_best.png;type=image/png"
+  -F "image=@images/sample_topology_small.png;type=image/png"
 ```
 
 <br>
