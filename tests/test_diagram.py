@@ -692,3 +692,28 @@ def test_ortho_realigns_positions_saved_from_a_straight_drawing():
     d = render(m, notation=n, routing="ortho", positions=s)
     got = d.positions["nodes"][nid]
     assert (got["x"], got["pinned"]) == (s["nodes"][nid]["x"], True)
+
+
+def test_realign_brings_neighbours_to_a_pinned_device():
+    """寄せ直すとき、人が固定した機器は動かさず、相手をその位置の真上・真下へ寄せる。"""
+    n = copy.deepcopy(NOTATION)
+    n.pop("split", None)
+    m = _m("sample_topology_medium.yaml")
+    base = render(m, notation=n, routing="straight").positions
+    # 段を離れた所に固定する: 1 本だけつながる上の機器 (router-01) は真上に来る
+    s = copy.deepcopy(base)
+    s["nodes"]["fw-01"] = {"x": base["nodes"]["fw-01"]["x"] - 200, "y": base["nodes"]["fw-01"]["y"] + 40, "pinned": True}
+    d = render(m, notation=n, routing="ortho", positions=s)
+    p = d.positions["nodes"]
+    assert (p["fw-01"]["x"], p["fw-01"]["y"], p["fw-01"]["pinned"]) == (s["nodes"]["fw-01"]["x"], s["nodes"]["fw-01"]["y"], True)
+    assert p["router-01"]["x"] == p["fw-01"]["x"]
+    assert d.metrics["overlaps"] == 0 and d.metrics["pair_violations"] == 0
+    assert render(m, notation=n, routing="ortho", positions=d.positions).svg == d.svg          # 描き直しても同じ
+    # 同じ段の中で右へ動かして固定する: 左右の機器は固定した機器を越えず、重ならない
+    s = copy.deepcopy(base)
+    s["nodes"]["srv-dist-01"] = {**base["nodes"]["srv-dist-01"], "x": base["nodes"]["srv-dist-01"]["x"] + 150, "pinned": True}
+    d = render(m, notation=n, routing="ortho", positions=s)
+    p = d.positions["nodes"]
+    assert p["srv-dist-01"]["x"] == s["nodes"]["srv-dist-01"]["x"]
+    assert p["office-dist-01"]["x"] < p["srv-dist-01"]["x"] and d.metrics["overlaps"] == 0
+    assert render(m, notation=n, routing="ortho", positions=d.positions).svg == d.svg

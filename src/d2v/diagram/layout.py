@@ -226,15 +226,21 @@ def _layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_ro
     # 出口の位置は相手の並びで決まり、寄せると変わりうるので、数回くり返して折れ曲がりの最も少ない配置を採る
     if routing == "ortho" and (not saved or realign) and pos:
         ys0 = [y for ys in row_y.values() for y in ys]
+        # 人が固定した機器は初めからその位置に置き、周りの機器をその位置に合わせて寄せる。
+        # 固定した位置は図の座標なので、先に左端をそろえてから寄せる (寄せた後は全体をずらさない)
+        pins = {nid: (float(s["x"]), float(s["y"])) for nid, s in saved.items() if nid in pos and s.get("pinned")}
+        if pins:
+            dx0 = MARGIN + LABEL_W - min(x - widths.get(k, NODE_W) / 2 for k, (x, _) in pos.items())
+            pos = {k: pins.get(k) or (round(x + dx0, 1), y) for k, (x, y) in pos.items()}
         best = None
         for k in range(ALIGN_ROUNDS + 1):
-            o = ortho.route(g, pos, ys0, set(), NODE_W, NODE_H, widths)
+            o = ortho.route(g, pos, ys0, set(pins), NODE_W, NODE_H, widths)
             score = (sum(len(p) - 2 for p in o.routes.values()),
                      round(sum(abs(b[0] - a[0]) for p in o.routes.values() for a, b in zip(p, p[1:])), 1), k)
             if best is None or score < best[0]:
                 best = (score, pos)
             if k < ALIGN_ROUNDS:
-                pos = _align(g, [ids for _, ids in lines], pos, o, pair_of, step_of)
+                pos = _align(g, [ids for _, ids in lines], pos, o, pair_of, step_of, pins)
         pos = best[1]
 
     # 人が動かした位置を優先する
@@ -245,7 +251,7 @@ def _layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_ro
     # 全体を右へずらして左端をそろえる
     if pos:
         minx = min(x - widths.get(k, NODE_W) / 2 for k, (x, _) in pos.items())
-        dx = MARGIN + LABEL_W - minx
+        dx = 0.0 if realign and any(s.get("pinned") for s in saved.values()) else MARGIN + LABEL_W - minx
         # 保存する位置と同じ 0.1 の刻みに丸める (保存した位置で描き直しても、線の座標まで同じ図になるように)
         pos = {k: (round(x + dx, 1), y) for k, (x, y) in pos.items()}
     # 保存した位置のある機器はその位置に戻す。図の幅と右の帯は、戻した後の位置から決める
@@ -310,10 +316,14 @@ def _layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_ro
 
 
 def _align(g: SiteGraph, rows: list[list[str]], pos: dict[str, tuple[float, float]], o: Any,
-           pair_of: dict[str, str], step_of) -> dict[str, tuple[float, float]]:
+           pair_of: dict[str, str], step_of, pins: dict[str, tuple[float, float]] | None = None
+           ) -> dict[str, tuple[float, float]]:
     """行ごとに、機器を「相手の線の出口の真上・真下」へ寄せる (Sugiyama 法の座標の割り当て。Brandes–Köpf と同じねらい)。
     寄せたい位置は、隣り合う行の相手ごとの「線がまっすぐになる x」の中央値 (奇数なら 1 本がまっすぐ、偶数なら左右対称)。
-    行の中の順番と最小の間隔、組の隣り合わせは保ち、寄せたい位置との差の 2 乗の和が最小になる位置を採る。"""
+    行の中の順番と最小の間隔、組の隣り合わせは保ち、寄せたい位置との差の 2 乗の和が最小になる位置を採る。
+    pins (人が固定した機器 → 位置) は動かさない。固定した機器へ行く線は機器の中心を結ぶ直線なので、
+    相手はその x の真上・真下へ寄せる。同じ行にある固定した機器は、左右の機器が越えない壁にする。"""
+    pins = pins or {}
     x = {nid: p[0] for nid, p in pos.items()}
     ends: dict[str, list[tuple[int, str]]] = {}
     for i in sorted(o.direct):
@@ -321,14 +331,27 @@ def _align(g: SiteGraph, rows: list[list[str]], pos: dict[str, tuple[float, floa
         ends.setdefault(lk.a, []).append((i, lk.b))
         ends.setdefault(lk.b, []).append((i, lk.a))
 
+    to_pin: dict[str, list[float]] = {}
+    for lk in g.links:
+        if lk.kind != "management":
+            for u, v in ((lk.a, lk.b), (lk.b, lk.a)):
+                if v in pins and u not in pins and u in x:
+                    to_pin.setdefault(u, []).append(pins[v][0])
+
     def want(u: str) -> float | None:
-        ts = sorted(x[v] + (o.attach[(i, v)] - pos[v][0]) - (o.attach[(i, u)] - pos[u][0]) for i, v in ends.get(u, ()))
+        ts = sorted([x[v] + (o.attach[(i, v)] - pos[v][0]) - (o.attach[(i, u)] - pos[u][0]) for i, v in ends.get(u, ())]
+                    + to_pin.get(u, []))
         if not ts:
             return None
         m = len(ts) // 2
         return ts[m] if len(ts) % 2 else (ts[m - 1] + ts[m]) / 2
 
     def settle(ids: list[str]) -> None:
+        free = [n for n in ids if n not in pins]
+        if not free:
+            return
+        y = pos[free[0]][1]
+        ids = [n for n in ids if n not in pins or abs(pins[n][1] - y) < 1]      # 行を離れた固定の機器は数えない
         c = [0.0]
         for k in range(1, len(ids)):
             c.append(c[-1] + step_of(ids[k - 1], ids[k]))
@@ -345,10 +368,18 @@ def _align(g: SiteGraph, rows: list[list[str]], pos: dict[str, tuple[float, floa
             while len(pool) > 1 and pool[-2][0] / pool[-2][1] > pool[-1][0] / pool[-1][1]:
                 b = pool.pop()
                 pool[-1] = [pool[-1][0] + b[0], pool[-1][1] + b[1], pool[-1][2] + b[2]]
+        walls = [(at[n], pins[n][0] - c[at[n]]) for n in ids if n in pins]
         k = 0
         for s, w, n in pool:
             for nid in ids[k:k + int(n)]:
-                x[nid] = s / w + c[at[nid]]
+                z = s / w
+                if nid in pins:
+                    z = pins[nid][0] - c[at[nid]]
+                elif walls:
+                    lo = max((zp for kp, zp in walls if kp < at[nid]), default=z)
+                    hi = min((zp for kp, zp in walls if kp > at[nid]), default=z)
+                    z = min(max(z, lo), max(hi, lo))
+                x[nid] = z + c[at[nid]]
             k += int(n)
 
     for _ in range(ALIGN_SWEEPS):
