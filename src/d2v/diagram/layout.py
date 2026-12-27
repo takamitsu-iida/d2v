@@ -45,7 +45,7 @@ class Placement:
     link_ids: dict[int, str]                            # links の添え字 → L001
     widths: dict[str, float] = field(default_factory=dict)   # 幅が NODE_W と違う機器 (直交の配線で、ポートの多い機器)
     routing: str = "straight"                           # 線の引き方: straight (斜めの直線) | ortho (直交。ortho.py)
-    auto: dict[str, Any] = field(default_factory=dict)  # routing="auto" で選んだときの根拠 (機器の数と閾値)
+    auto: dict[str, Any] = field(default_factory=dict)  # routing="auto" で選んだときの根拠 (線の数と閾値)
     label_at: dict[tuple[int, int], float] = field(default_factory=dict)   # (線, 端 0/1) → インタフェース名の辺からの距離
     positions: dict[str, Any] = field(default_factory=dict)   # 保存する形
 
@@ -67,19 +67,22 @@ def _blocks(row: list[str], pair_of: dict[str, str]) -> list[list[str]]:
     return out
 
 
-AUTO_MAX_NODES = 40       # routing="auto": 描く機器 (まとめた後。外の印を含む) がこの数までなら直交、超えたら直線
+# routing="auto": 描く線 (まとめた後) がこの数までなら直交、超えたら直線。
+# 直交は線の数だけ行の間を広げるので、膨らむかどうかは機器の数より線の数で決まる。169 通りの図で比べると、
+# 24 本までは面積がほぼ増えず交差も増えない。35 本を超えると、ほとんどの図で面積が 1.3 倍を超えて交差も増える
+AUTO_MAX_LINKS = 25
 
 
 def layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_row: int = 0,
-           routing: str = "straight", auto_max_nodes: int = AUTO_MAX_NODES) -> Placement:
-    """routing: "straight" (斜めの直線) | "ortho" (直交) | "auto" (図の機器の数で決める)。
-    auto は、描く機器が auto_max_nodes までなら直交、超えたら直線 (小さい図は直交が読みやすく、機器の多い図は
+           routing: str = "straight", auto_max_links: int = AUTO_MAX_LINKS) -> Placement:
+    """routing: "straight" (斜めの直線) | "ortho" (直交) | "auto" (図の線の数で決める)。
+    auto は、描く線が auto_max_links までなら直交、超えたら直線 (線の少ない図は直交が読みやすく、線の多い図は
     直交だと行の間に線が入りきらず膨らむ)。選んだ根拠は Placement.auto に入る。"""
     if routing != "auto":
         return _layout(g, positions, max_per_row=max_per_row, routing=routing)
-    n = len(g.nodes)
-    pl = _layout(g, positions, max_per_row=max_per_row, routing="ortho" if n <= auto_max_nodes else "straight")
-    pl.auto = {"nodes": n, "max_nodes": auto_max_nodes}
+    n = len(g.links)
+    pl = _layout(g, positions, max_per_row=max_per_row, routing="ortho" if n <= auto_max_links else "straight")
+    pl.auto = {"links": n, "max_links": auto_max_links}
     return pl
 
 

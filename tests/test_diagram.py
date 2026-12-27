@@ -474,10 +474,10 @@ def test_ortho_widens_nodes_for_ports_at_even_pitch():
     assert cx - w["spine-01"] / 2 <= xs[0] and xs[-1] <= cx + w["spine-01"] / 2
 
 
-def test_auto_routing_picks_by_node_count():
+def test_auto_routing_picks_by_link_count():
     n = copy.deepcopy(NOTATION)
     n.pop("split", None)
-    # 小さい・中くらいの図は直交、1 枚に詰め込んだ大きい図は直線。決め手は描く機器の数だけ
+    # 小さい・中くらいの図は直交、1 枚に詰め込んだ大きい図は直線。決め手は描く線の数だけ
     for name, want in (("sample_topology_small.yaml", "ortho"), ("sample_topology_medium.yaml", "ortho"),
                        ("sample_topology_large.yaml", "straight")):
         m = _m(name)
@@ -485,9 +485,9 @@ def test_auto_routing_picks_by_node_count():
         assert d.metrics["routing"] == want == d.placement.routing, name
         assert d.svg == render(m, notation=n, routing=want, aggregate=False).svg       # 選んだ方式で描いた図そのもの
         a = d.metrics["routing_auto"]
-        assert a == {"nodes": d.metrics["nodes"], "max_nodes": 40} and (a["nodes"] <= 40) == (want == "ortho")
+        assert a == {"links": d.metrics["links"], "max_links": 25} and (a["links"] <= 25) == (want == "ortho")
     assert "routing_auto" not in render(_m("sample_topology_medium.yaml"), notation=n).metrics   # auto でなければ無い
-    # 大きいモデルでも、分割したゾーンの図は機器が少ないので直交
+    # 大きいモデルでも、分割したゾーンの図は線が少ないので直交
     assert render(_m("sample_topology_large.yaml"), notation=NOTATION, routing="auto", view="zone",
                   zone="dc-core").metrics["routing"] == "ortho"
 
@@ -497,14 +497,14 @@ def test_auto_routing_threshold_from_notation():
     from d2v.diagram.layout import layout
     m = _m("sample_topology_medium.yaml")
     g = build(m, NOTATION, aggregate=False)
-    k = len(g.nodes)
+    k = len(g.links)
     # 閾値ちょうどまでは直交、1 つ超えたら直線
-    assert layout(g, None, routing="auto", auto_max_nodes=k).routing == "ortho"
-    assert layout(g, None, routing="auto", auto_max_nodes=k - 1).routing == "straight"
+    assert layout(g, None, routing="auto", auto_max_links=k).routing == "ortho"
+    assert layout(g, None, routing="auto", auto_max_links=k - 1).routing == "straight"
     n = copy.deepcopy(NOTATION)
-    n["layout"] = {**(n.get("layout") or {}), "routing": "auto", "auto-max-nodes": k - 1}
+    n["layout"] = {**(n.get("layout") or {}), "routing": "auto", "auto-max-links": k - 1}
     d = render(m, notation=n, aggregate=False)                       # 規約の routing と閾値に従う
-    assert d.metrics["routing"] == "straight" and d.metrics["routing_auto"] == {"nodes": k, "max_nodes": k - 1}
+    assert d.metrics["routing"] == "straight" and d.metrics["routing_auto"] == {"links": k, "max_links": k - 1}
     assert render(m, notation=n, aggregate=False, routing="ortho").placement.routing == "ortho"   # 引数が優先
     # 前の図が保存した routing (前の版の auto が残した) は使わない
     assert layout(g, {"routing": "straight"}, routing="auto").routing == "ortho"
@@ -653,3 +653,16 @@ def test_redraw_with_saved_positions_gives_the_same_svg(name, routing):
     b = render(m, notation=n, routing=routing, positions=copy.deepcopy(a.positions))
     assert b.placement.width == a.placement.width
     assert b.svg == a.svg
+
+
+def test_auto_routing_follows_links_not_nodes():
+    """直交が膨らむかどうかは線の数で決まる: 機器が少なくても線が多ければ直線、機器が多くても線が少なければ直交。"""
+    from d2v.diagram.synth import enterprise
+    n = copy.deepcopy(NOTATION)
+    n.pop("split", None)
+    dense = render(_m("sample_topology_large.yaml"), notation=n, routing="auto", view="device", device="leaf-01",
+                   hops=2, aggregate=False)
+    sparse = render(enterprise(15), notation=n, routing="auto")
+    assert dense.metrics["nodes"] < sparse.metrics["nodes"]                 # 機器は dense の方が少ない
+    assert dense.metrics["links"] > 25 >= sparse.metrics["links"]
+    assert dense.metrics["routing"] == "straight" and sparse.metrics["routing"] == "ortho"

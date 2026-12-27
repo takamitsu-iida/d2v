@@ -23,7 +23,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--positions", help="保存した位置 (図の key → 位置 の JSON。前の出力の *.positions.json をまとめたもの)")
     ap.add_argument("--no-aggregate", action="store_true", help="端末を ×N にまとめない")
     ap.add_argument("--routing", choices=["straight", "ortho", "auto"],
-                    help="線の引き方 (省くと規約の layout.routing。無ければ straight)。auto は図の機器が少なければ直交、多ければ直線 (規約の layout.auto-max-nodes。無ければ 40)")
+                    help="線の引き方 (省くと規約の layout.routing。無ければ straight)。auto は図の線が少なければ直交、多ければ直線 (規約の layout.auto-max-links。無ければ 25)")
     ap.add_argument("-o", "--out", default="output/diagram", help="出力のフォルダ")
     a = ap.parse_args(argv)
 

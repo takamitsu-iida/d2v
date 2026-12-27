@@ -172,7 +172,7 @@ flowchart LR
 
 `SiteGraph` から座標を決めます。杉山法（段に分けた配置）の簡略版です。段は意味付けで決まっているので、段の割り当ての計算はしません。結果は `Placement`（ノードの中心、線の折れ点、行、短い ID、保存する位置）です。
 
-`layout()` は線の引き方（`routing`）を決めて `_layout()` を呼びます。`auto` は、描く機器が `auto_max_nodes`（既定 40。規約の `layout.auto-max-nodes`）までなら直交、超えたら直線です。
+`layout()` は線の引き方（`routing`）を決めて `_layout()` を呼びます。`auto` は、描く線が `auto_max_links`（既定 25。規約の `layout.auto-max-links`）までなら直交、超えたら直線です。直交は線の数だけ行の間を広げるので、膨らむかどうかは機器の数より線の数で決まります。
 
 `_layout()` の手順は次のとおりです。
 

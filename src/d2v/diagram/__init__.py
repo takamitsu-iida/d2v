@@ -80,9 +80,9 @@ def render(model: dict, *, notation: dict, site: str | None = None, overlay: dic
     添える文字 ({"subnets": {サブネット: 文字}, "nodes": {機器: 文字}}。layers.annotate)。
     view="floors" はフロアの 2.5D (floors.py。位置は保存しない)、view="floor" は building・floor の 1 フロアの 2D。
     view="wide" は広域の図 (段 1。拠点と回線。wide.py)。
-    routing は線の引き方: "straight" (斜めの直線。既定)・"ortho" (直交。実験。ortho.py)・"auto" (描く機器が
-    少なければ直交、多ければ直線。layout.layout)。省くと規約の layout.routing。auto の閾値は規約の layout.auto-max-nodes
-    (無ければ 40)。auto のとき、選んだ方式と根拠は metrics の routing・routing_auto に入る。"""
+    routing は線の引き方: "straight" (斜めの直線。既定)・"ortho" (直交。実験。ortho.py)・"auto" (描く線が
+    少なければ直交、多ければ直線。layout.layout)。省くと規約の layout.routing。auto の閾値は規約の layout.auto-max-links
+    (無ければ 25)。auto のとき、選んだ方式と根拠は metrics の routing・routing_auto に入る。"""
     if view == "concept":          # 構想 (段 0。concept.py)。拠点の型ごと
         svg, warn, cg = render_concept(model, notation, title=title or "")
         return Diagram(svg=svg, positions={}, metrics={"types": len(cg["types"]), "networks": len(cg["networks"]),
@@ -112,7 +112,7 @@ def render(model: dict, *, notation: dict, site: str | None = None, overlay: dic
     want = str(routing or lay.get("routing") or "straight")
     if want not in ("straight", "ortho", "auto"):
         raise ValueError(f"routing は straight・ortho・auto のどれか: {want}")
-    auto = {"auto_max_nodes": int(lay["auto-max-nodes"])} if lay.get("auto-max-nodes") else {}
+    auto = {"auto_max_links": int(lay["auto-max-links"])} if lay.get("auto-max-links") else {}
     pl = layout(g, positions, max_per_row=int(lay.get("max-per-row") or 0), routing=want, **auto)
     info = annotate(model, g, layer, notes) if layer else None
     svg = render_svg(g, pl, notation, overlay=overlay, title=title if title is not None else (site or ""), layer=info)

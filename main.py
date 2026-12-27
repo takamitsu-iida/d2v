@@ -58,7 +58,7 @@ def run_d2v() -> None:
   # 小規模トポロジ（7 ノード）を描く
   python main.py -i examples/sample_topology_small.yaml --notation notation.yaml
 
-  # 直交の配線で描く（auto は図の機器が少なければ直交、多ければ直線）
+  # 直交の配線で描く（auto は図の線が少なければ直交、多ければ直線）
   python main.py -i examples/sample_topology_medium.yaml --routing ortho
 
   # 大規模トポロジ（73 ノード）。規約の split.max-nodes を超えると、ゾーンの概要とゾーンごとの図に分ける
@@ -105,7 +105,7 @@ def run_d2v() -> None:
         "--routing",
         choices=list(service.ROUTINGS),
         default=None,
-        help="線の引き方（省くと規約の layout.routing。無ければ straight）。auto は図の機器が少なければ直交、多ければ直線（規約の layout.auto-max-nodes。無ければ 40）",
+        help="線の引き方（省くと規約の layout.routing。無ければ straight）。auto は図の線が少なければ直交、多ければ直線（規約の layout.auto-max-links。無ければ 25）",
     )
     ap.add_argument(
         "--site",
