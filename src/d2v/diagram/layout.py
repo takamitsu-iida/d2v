@@ -41,7 +41,7 @@ class Placement:
     link_ids: dict[int, str]                            # links の添え字 → L001
     widths: dict[str, float] = field(default_factory=dict)   # 幅が NODE_W と違う機器 (直交の配線で、ポートの多い機器)
     routing: str = "straight"                           # 線の引き方: straight (斜めの直線) | ortho (直交。ortho.py)
-    auto: dict[str, Any] = field(default_factory=dict)  # routing="auto" で選んだときの根拠 (膨らみの比と閾値)
+    auto: dict[str, Any] = field(default_factory=dict)  # routing="auto" で選んだときの根拠 (機器の数と閾値)
     label_at: dict[tuple[int, int], float] = field(default_factory=dict)   # (線, 端 0/1) → インタフェース名の辺からの距離
     positions: dict[str, Any] = field(default_factory=dict)   # 保存する形
 
@@ -63,34 +63,20 @@ def _blocks(row: list[str], pair_of: dict[str, str]) -> list[list[str]]:
     return out
 
 
-AUTO_MAX_HEIGHT = 1.3     # 直交の図の高さが直線のこの倍を超えたら直線 (行の間に線が入りきらず、行を広げた量)
-AUTO_MAX_LENGTH = 2.0     # 直交の線の長さの合計が直線のこの倍を超えたら直線 (遠回りの量)
-AUTO_KEEP = 0.15          # 前に選んだ方式は、閾値をこの割合だけ越えるまで変えない (編集のたびに切り替わらないように)
-
-
-def _length(pl: Placement) -> float:
-    return sum(((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5 for p in pl.routes.values() for a, b in zip(p, p[1:]))
+AUTO_MAX_NODES = 40       # routing="auto": 描く機器 (まとめた後。外の印を含む) がこの数までなら直交、超えたら直線
 
 
 def layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_row: int = 0,
-           routing: str = "straight", auto_max_height: float = AUTO_MAX_HEIGHT,
-           auto_max_length: float = AUTO_MAX_LENGTH) -> Placement:
-    """routing: "straight" (斜めの直線) | "ortho" (直交) | "auto" (両方を描き、直交が膨らみすぎなければ直交)。
-    auto は直交にしたときの膨らみ (図の高さと線の長さの、直線に対する比) で決める。選んだ方式は保存する位置に
-    routing として残し、次に渡されたときは閾値を少し越えるまで変えない。"""
+           routing: str = "straight", auto_max_nodes: int = AUTO_MAX_NODES) -> Placement:
+    """routing: "straight" (斜めの直線) | "ortho" (直交) | "auto" (図の機器の数で決める)。
+    auto は、描く機器が auto_max_nodes までなら直交、超えたら直線 (小さい図は直交が読みやすく、機器の多い図は
+    直交だと行の間に線が入りきらず膨らむ)。選んだ根拠は Placement.auto に入る。"""
     if routing != "auto":
         return _layout(g, positions, max_per_row=max_per_row, routing=routing)
-    s = _layout(g, positions, max_per_row=max_per_row, routing="straight")
-    o = _layout(g, positions, max_per_row=max_per_row, routing="ortho")
-    hr = o.height / s.height if s.height else 1.0
-    lr = _length(o) / max(1.0, _length(s))
-    before = (positions or {}).get("routing")
-    k = 1 + AUTO_KEEP if before == "ortho" else 1 - AUTO_KEEP if before == "straight" else 1.0
-    pick = o if hr <= auto_max_height * k and lr <= auto_max_length * k else s
-    pick.auto = {"height_ratio": round(hr, 2), "length_ratio": round(lr, 2),
-                 "max_height_ratio": auto_max_height, "max_length_ratio": auto_max_length, "kept": before}
-    pick.positions["routing"] = pick.routing
-    return pick
+    n = len(g.nodes)
+    pl = _layout(g, positions, max_per_row=max_per_row, routing="ortho" if n <= auto_max_nodes else "straight")
+    pl.auto = {"nodes": n, "max_nodes": auto_max_nodes}
+    return pl
 
 
 def _layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_row: int = 0,

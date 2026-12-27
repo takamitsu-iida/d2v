@@ -473,36 +473,40 @@ def test_ortho_widens_nodes_for_ports_at_even_pitch():
     assert cx - w["spine-01"] / 2 <= xs[0] and xs[-1] <= cx + w["spine-01"] / 2
 
 
-def test_auto_routing_picks_by_growth():
+def test_auto_routing_picks_by_node_count():
     n = copy.deepcopy(NOTATION)
     n.pop("split", None)
-    # 小さい・中くらいの図は直交、1 枚に詰め込んだ大きい図 (直交だと行の間に線が入りきらない) は直線
+    # 小さい・中くらいの図は直交、1 枚に詰め込んだ大きい図は直線。決め手は描く機器の数だけ
     for name, want in (("sample_topology_small.yaml", "ortho"), ("sample_topology_medium.yaml", "ortho"),
                        ("sample_topology_large.yaml", "straight")):
         m = _m(name)
         d = render(m, notation=n, routing="auto", aggregate=False)
-        assert d.metrics["routing"] == want == d.placement.routing == d.positions["routing"], name
+        assert d.metrics["routing"] == want == d.placement.routing, name
         assert d.svg == render(m, notation=n, routing=want, aggregate=False).svg       # 選んだ方式で描いた図そのもの
-    a = d.metrics["routing_auto"]
-    assert a["height_ratio"] > a["max_height_ratio"] and a["length_ratio"] > a["max_length_ratio"]
-    assert "routing" not in render(_m("sample_topology_medium.yaml"), notation=n).positions   # auto でなければ残さない
+        a = d.metrics["routing_auto"]
+        assert a == {"nodes": d.metrics["nodes"], "max_nodes": 40} and (a["nodes"] <= 40) == (want == "ortho")
+    assert "routing_auto" not in render(_m("sample_topology_medium.yaml"), notation=n).metrics   # auto でなければ無い
+    # 大きいモデルでも、分割したゾーンの図は機器が少ないので直交
+    assert render(_m("sample_topology_large.yaml"), notation=NOTATION, routing="auto", view="zone",
+                  zone="dc-core").metrics["routing"] == "ortho"
 
 
-def test_auto_routing_thresholds_from_notation_and_sticky():
-    m = _m("sample_topology_medium.yaml")
-    n = copy.deepcopy(NOTATION)
-    n["layout"] = {**(n.get("layout") or {}), "routing": "auto", "auto-max-length-ratio": 1.2}
-    assert render(m, notation=n, aggregate=False).metrics["routing"] == "straight"          # 規約の閾値を厳しくすると直線
-    # 前に選んだ方式は、閾値を少し越えただけでは変えない
+def test_auto_routing_threshold_from_notation():
     from d2v.diagram import build
     from d2v.diagram.layout import layout
+    m = _m("sample_topology_medium.yaml")
     g = build(m, NOTATION, aggregate=False)
-    base = layout(g, None, routing="auto")
-    lr = base.auto["length_ratio"]
-    assert layout(g, None, routing="auto", auto_max_length=lr * 0.95).routing == "straight"
-    kept = layout(g, {"routing": "ortho"}, routing="auto", auto_max_length=lr * 0.95)
-    assert kept.routing == "ortho" and kept.auto["kept"] == "ortho"
-    assert layout(g, {"routing": "straight"}, routing="auto", auto_max_length=lr * 1.05).routing == "straight"
+    k = len(g.nodes)
+    # 閾値ちょうどまでは直交、1 つ超えたら直線
+    assert layout(g, None, routing="auto", auto_max_nodes=k).routing == "ortho"
+    assert layout(g, None, routing="auto", auto_max_nodes=k - 1).routing == "straight"
+    n = copy.deepcopy(NOTATION)
+    n["layout"] = {**(n.get("layout") or {}), "routing": "auto", "auto-max-nodes": k - 1}
+    d = render(m, notation=n, aggregate=False)                       # 規約の routing と閾値に従う
+    assert d.metrics["routing"] == "straight" and d.metrics["routing_auto"] == {"nodes": k, "max_nodes": k - 1}
+    assert render(m, notation=n, aggregate=False, routing="ortho").placement.routing == "ortho"   # 引数が優先
+    # 前の図が保存した routing (前の版の auto が残した) は使わない
+    assert layout(g, {"routing": "straight"}, routing="auto").routing == "ortho"
     with pytest.raises(ValueError):
         render(m, notation=NOTATION, routing="diagonal")
 
