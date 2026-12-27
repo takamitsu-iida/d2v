@@ -14,7 +14,7 @@ import re
 from html import escape
 from typing import Any
 
-from d2v.diagram.ports import CHIP_H, chip_width, common_prefix, short_if
+from d2v.diagram.ports import CHIP_CHAR, CHIP_H, chip_width, common_prefix, short_if
 from d2v.diagram.layout import ICON_CY, NODE_H, NODE_W, Placement
 from d2v.diagram.semantics import Node, SiteGraph, natural_key
 
@@ -250,6 +250,10 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
 
     # 線
     chips: dict[tuple[str, str], list[tuple[float, float, str]]] = {}     # (機器, 辺) → (x, y, インタフェース名)
+    placer = None
+    if pl.routing == "ortho":                 # 直交: 線の ID は、ほかの線・機器・文字に重ならない所に置く
+        from d2v.diagram.ortho import LabelPlacer
+        placer = LabelPlacer(pl.pos, pl.routes, pl.widths, NODE_W, NODE_H, {i: (lk.a, lk.b) for i, lk in enumerate(g.links)})
     for i, lk in enumerate(g.links):
         pts = pl.routes.get(i)
         if not pts:
@@ -290,8 +294,24 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
                        f'<text class="ll" x="{mx + 10:.1f}" y="{my - 6:.1f}">×{lk.members}</text>')
         unk = (notation.get("line-width-unknown-label") or "?") if lk.mbps is None and kind != "management" else ""
         cnt = f" ×{lk.members}" if lk.members > 1 and kind != "lag" else ""
-        seg.append(f'<text class="lid" x="{mx + 8:.1f}" y="{my + 12:.1f}">{_e(lid)}{_e(unk)}{_e(cnt)}</text>')
-        if layer is not None and layer.links.get(i):
+        ltxt = _trim(layer.links[i], 26) if layer is not None and layer.links.get(i) else ""
+        if placer is not None:
+            label = f"{lid}{unk}{cnt}"
+            w = (len(label) + (len(ltxt) + 1 if ltxt else 0)) * CHIP_CHAR
+            keep = [(mx - 8, my - 16, mx + 34, my + 14)] if kind == "lag" else []      # LAG の印と ×N
+            for end, ((x0, y0), (x1, y1), name) in enumerate(((pts[0], pts[1], lk.a_if), (pts[-1], pts[-2], lk.b_if))):
+                if name and abs(y1 - y0) < 0.5:       # 同じ行の隣どうしの線: 線の横に書くインタフェース名をよける
+                    tx = x0 + (pl.label_at.get((i, end), 16) if x1 > x0 else -pl.label_at.get((i, end), 16)) + 3
+                    keep.append((tx - 2, y0 - 7, tx + len(short_if(name)) * CHIP_CHAR + 2, y0 + 7))
+            lx, lcy, anchor = placer.place(i, w, keep)
+            extra = f'<tspan dx="5" fill="{lcol}" font-weight="bold">{_e(ltxt)}</tspan>' if ltxt else ""
+            turn = f' transform="rotate(-90 {lx:.1f} {lcy:.1f})"' if anchor == "rotate" else ""
+            anchor = "middle" if anchor == "rotate" else anchor
+            seg.append(f'<text class="lid" x="{lx:.1f}" y="{lcy + 4:.1f}" text-anchor="{anchor}"{turn} paint-order="stroke" '
+                       f'stroke="#FFFFFF" stroke-width="4">{_e(label)}{extra}</text>')
+        else:
+            seg.append(f'<text class="lid" x="{mx + 8:.1f}" y="{my + 12:.1f}">{_e(lid)}{_e(unk)}{_e(cnt)}</text>')
+        if placer is None and ltxt:
             ly = my + 25 if kind == "lag" else my - 1      # 線の ID の上 (下は機器に近い側のインタフェース名と重なる)。LAG は上に ×N がある
             seg.append(f'<text class="ly" x="{mx + 8:.1f}" y="{ly:.1f}" fill="{lcol}">{_e(_trim(layer.links[i], 26))}</text>')
         # 両端のインタフェース名

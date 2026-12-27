@@ -517,3 +517,26 @@ def test_saved_positions_keep_nodes_in_place(routing):
         a = render(m, notation=n, routing=routing, **kw)
         b = render(m, notation=n, routing=routing, positions=a.positions, **kw)
         assert stability(a.positions, b.positions)["moved"] == 0 and a.positions == b.positions
+
+
+def test_ortho_link_ids_do_not_overlap_other_lines():
+    """直交: 線の ID は、ほかの線・機器・先に置いた文字に重ならない所に置く。"""
+    from d2v.diagram import ortho
+    hits = []
+    orig = ortho.LabelPlacer.place
+
+    def spy(self, *a, **k):
+        r = orig(self, *a, **k)
+        hits.append(self.last_hits)
+        return r
+
+    ortho.LabelPlacer.place = spy
+    try:
+        for name in ("sample_topology_small.yaml", "sample_topology_medium.yaml"):
+            d = render(_m(name), notation=NOTATION, routing="ortho", aggregate=False)
+            assert d.svg.count('class="lid"') == d.metrics["links"]
+    finally:
+        ortho.LabelPlacer.place = orig
+    assert hits and not any(hits)
+    # 今の直線の図の ID の位置は変えない
+    assert 'paint-order' not in render(_m("sample_topology_medium.yaml"), notation=NOTATION).svg

@@ -314,3 +314,97 @@ def _lanes(gp: int, lst: list[tuple[int, float, str, float, str]], lane: dict[tu
     for v, ln in placed.items():
         lane[(gp, nets[v][0])] = ln
     return len(rows)
+
+
+class LabelPlacer:
+    """線の ID などの文字を、ほかの線・機器・ポートのチップ・先に置いた文字に重ならない所に置く。
+
+    横の区間があれば、その線の上に文字を載せる (線は文字の下で白く抜く)。レーンの間隔は文字の高さより狭いので、
+    線の脇には置けない。横の区間が無い (まっすぐ下りる) 線は、縦の区間の右か左、両脇がふさがっていれば
+    線の上に縦書き。空いている所が無ければ、重なりの最も少ない所。線を描く順に呼ぶ (先に置いた文字を後の線がよける)。
+    """
+
+    H = 12.0          # 文字の高さ
+
+    def __init__(self, pos: dict[str, tuple[float, float]], routes: dict[int, list[tuple[float, float]]],
+                 widths: dict[str, float], node_w: float, node_h: float,
+                 ends: dict[int, tuple[str, str]] | None = None) -> None:
+        self.segs = [(i, min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1]))
+                     for i, pts in routes.items() for a, b in zip(pts, pts[1:])]
+        # 機器と、その上下のチップの帯
+        self.nodes = {n: (x - widths.get(n, node_w) / 2, y - node_h / 2 - 22, x + widths.get(n, node_w) / 2, y + node_h / 2 + 22)
+                      for n, (x, y) in pos.items()}
+        self.boxes: list[tuple[float, float, float, float]] = []      # 先に置いた文字
+        self.routes = routes
+        self.ends = ends or {}
+
+    def _hits(self, i: int, r: tuple[float, float, float, float], extra: list[tuple[float, float, float, float]],
+              own: bool = False) -> int:
+        """own: 線の両端の機器の枠は数えない (隣どうしの機器の間の文字は、両方の枠の幅に入る)。"""
+        x0, y0, x1, y1 = r
+        skip = self.ends.get(i, ()) if own else ()
+        boxes = [b for n, b in self.nodes.items() if n not in skip] + self.boxes + extra
+        n = sum(1 for j, a, b, c, d in self.segs if j != i and a < x1 and c > x0 and b < y1 and d > y0)
+        n += 3 * sum(1 for a, b, c, d in boxes if a < x1 and c > x0 and b < y1 and d > y0)
+        return n
+
+    def place(self, i: int, width: float, extra: list[tuple[float, float, float, float]] | None = None
+              ) -> tuple[float, float, str]:
+        """線 i の文字 (幅 width) の位置。(x, y, 'middle'|'start'|'end'|'rotate')。y は文字の高さの真ん中。
+        'rotate' は (x, y) を中心に、下から上へ読む縦書き。"""
+        pts = self.routes[i]
+        extra = list(extra or [])
+        segs = sorted(zip(pts, pts[1:]), key=lambda s: -(abs(s[0][0] - s[1][0]) + abs(s[0][1] - s[1][1])))
+        h = self.H / 2
+        cands: list[tuple[tuple[float, float, float, float], tuple[float, float, str]]] = []
+        beside: set[int] = set()                      # 線のすぐ上・下の候補 (両端の機器の枠を数えない)
+        for (ax, ay), (bx, by) in segs:               # 横の区間: 線の上に載せる
+            if abs(ay - by) > EPS:
+                continue
+            lo, hi = min(ax, bx) + width / 2 + 6, max(ax, bx) - width / 2 - 6
+            for t in (0.5, 0.3, 0.7, 0.15, 0.85, 0.0, 1.0):
+                if hi < lo:
+                    break
+                cx = lo + (hi - lo) * t
+                cands.append(((cx - width / 2 - 2, ay - h, cx + width / 2 + 2, ay + h), (cx, ay, "middle")))
+        for (ax, ay), (bx, by) in segs:               # 縦の区間: 線の右、だめなら左
+            if abs(ax - bx) > EPS:
+                continue
+            lo, hi = min(ay, by) + h + 2, max(ay, by) - h - 2
+            for t in (0.5, 0.3, 0.7, 0.15, 0.85):
+                if hi < lo:
+                    break
+                cy = lo + (hi - lo) * t
+                cands.append(((ax + 3, cy - h, ax + 7 + width, cy + h), (ax + 5, cy, "start")))
+                cands.append(((ax - 7 - width, cy - h, ax - 3, cy + h), (ax - 5, cy, "end")))
+        for (ax, ay), (bx, by) in segs:               # 縦の区間で両脇がふさがっているとき: 線の上に縦書き
+            if abs(ax - bx) > EPS:
+                continue
+            lo, hi = min(ay, by) + width / 2 + 6, max(ay, by) - width / 2 - 6
+            for t in (0.5, 0.3, 0.7):
+                if hi < lo:
+                    break
+                cy = lo + (hi - lo) * t
+                cands.append(((ax - h, cy - width / 2 - 2, ax + h, cy + width / 2 + 2), (ax, cy, "rotate")))
+        for (ax, ay), (bx, by) in segs:               # 横の区間に載せられないとき: 線のすぐ上か下
+            if abs(ay - by) > EPS:
+                continue
+            cx = (ax + bx) / 2
+            for dy in (-h - 9, h + 9):
+                beside.add(len(cands))
+                cands.append(((cx - width / 2 - 2, ay + dy - h, cx + width / 2 + 2, ay + dy + h), (cx, ay + dy, "middle")))
+        if not cands:                                 # 斜めの線など: 真ん中の右
+            (ax, ay), (bx, by) = segs[0]
+            cands.append((((ax + bx) / 2 + 6, (ay + by) / 2 - h, (ax + bx) / 2 + 8 + width, (ay + by) / 2 + h),
+                          ((ax + bx) / 2 + 8, (ay + by) / 2, "start")))
+        best = None
+        for k, (rect, at) in enumerate(cands):
+            n = self._hits(i, rect, extra, own=k in beside)
+            if best is None or n < best[0]:
+                best = (n, rect, at)
+            if n == 0:
+                break
+        assert best is not None
+        self.boxes.append(best[1])
+        self.last_hits = best[0]
+        return best[2]
