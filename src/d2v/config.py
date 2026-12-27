@@ -23,12 +23,12 @@ class Settings(BaseSettings):
     # Azure OpenAI Service（api-key ヘッダー方式の REST エンドポイント）
     azure_openai_api_key: SecretStr = SecretStr("")
     # モデルまで含んだ完全なエンドポイント URL
-    # 例: https://api.ai-service.global.fujitsu.com/ai-foundation/chat-ai/gpt/gpt-5.1
+    # 例: https://your-endpoint.example.com/chat-ai/gpt/gpt-5.1
     azure_openai_endpoint: str = ""
 
     # Anthropic
     anthropic_api_key: SecretStr = SecretStr("")
-    anthropic_model: str = "claude-3-5-sonnet-20241022"
+    anthropic_model: str = "claude-sonnet-5-6"
 
     # Ollama（ローカル LLM）
     ollama_base_url: str = "http://localhost:11434"

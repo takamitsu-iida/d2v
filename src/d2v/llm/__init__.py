@@ -46,7 +46,7 @@ _MISSING_KEY_MESSAGES: dict[str, str] = {
         ".env に以下を追加してください:\n"
         "  LLM_PROVIDER=anthropic\n"
         "  ANTHROPIC_API_KEY=sk-ant-xxxxxxxxxxxxxxxxxxxx\n"
-        "  ANTHROPIC_MODEL=claude-3-5-sonnet-20241022"
+        "  ANTHROPIC_MODEL=claude-sonnet-5-6"
     ),
     "ollama": (
         "Ollama の接続先が設定されていないか、サーバーが起動していません。\n"

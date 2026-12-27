@@ -20,7 +20,7 @@ class AnthropicClient(LLMClient):
             system=system,
             messages=[{"role": "user", "content": user}],
         )
-        return message.content[0].text
+        return _text(message)
 
     def chat_with_images(
         self, system: str, user: str, image_data_urls: list[str]
@@ -49,4 +49,13 @@ class AnthropicClient(LLMClient):
             system=system,
             messages=[{"role": "user", "content": content}],
         )
-        return message.content[0].text
+        return _text(message)
+
+
+def _text(message) -> str:
+    """応答の本文だけを取り出す。
+
+    新しいモデルは本文の前に thinking のブロックを返すことがあるので、
+    先頭のブロックと決めずに、text のブロックをつなぐ。
+    """
+    return "".join(b.text for b in message.content if b.type == "text")

@@ -51,7 +51,7 @@ Graphviz は要りません。
 
 ```bash
 # 1. リポジトリのクローン
-git clone https://github.com/yourname/d2v.git
+git clone https://github.com/takamitsu-iida/d2v.git
 cd d2v
 
 # 2. 依存をインストール（.venv を自動作成）
