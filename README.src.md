@@ -107,6 +107,7 @@ prompts/                    ← LLM に渡すプロンプト（v2d-extract・des
 examples/                   ← サンプルのトポロジとポリシー
 images/                     ← サンプルを描いた図
 tests/                      ← pytest（tests/fixtures/notation.yaml はテスト用の表記の規約）
+scripts/check_configbrain.sh ← configbrain2 の、d2v を使うテストを回す
 yang/                       ← iida-network-model の YANG（git のサブモジュール）
 ```
 
@@ -435,5 +436,20 @@ uv run --extra llm --extra dev --extra web pytest -q
 | `test_edit_assist.py` | カーソルの行から機器を決める |
 | `test_v2d_*.py` | v2d の前処理・抽出・整合の補正・変換 |
 | `test_web_api.py` | Web の API。ジョブの作成と状態、成果物、不正な入力の拒否 |
+| `test_golden.py` | 見た目の変化。サンプルの図 418 枚の要約（`tests/golden/diagram.json`）と、README の図（`images/*.svg`）を、今のコードで描いた図と比べる |
+| `test_notation_source.py` | 表記の規約の正本と写しの差が決めたものだけか、正本でサンプルが全部描けるか（正本が手元に無ければ飛ばす） |
 
-テスト用の表記の規約は `tests/fixtures/notation.yaml` です。社内標準の正本は configbrain2 の `docs/diagram/notation.yaml` にあります。
+テスト用の表記の規約は `tests/fixtures/notation.yaml` です。社内標準の正本は configbrain2 の `docs/diagram/notation.yaml` にあります。`test_notation_source.py` は、正本を `~/git/configbrain2` から読みます（場所は環境変数 `D2V_NOTATION_SOURCE` で変えられます）。写しと違ってよい項目は、このテストの `ALLOWED` に書きます。
+
+**見た目を意図して変えたとき**は、基準を作り直し、差を確かめてからコミットします。README の図は SVG ごと置き換わるので、変わった所を画像で見られます。
+
+```bash
+D2V_UPDATE_GOLDEN=1 uv run --extra llm --extra dev --extra web pytest -q tests/test_golden.py
+git diff --stat tests/golden images
+```
+
+**configbrain2 への影響**は、`d2v.diagram` を変えたら master に入れる前に確かめます。configbrain2 の、d2v を使うテストを、この作業ツリーのコードで回します（2 分ほど）。
+
+```bash
+scripts/check_configbrain.sh
+```
