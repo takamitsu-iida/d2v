@@ -5,7 +5,8 @@
 - 保存した位置 (positions) があれば、並べ方の初めの順に使う (少しの変更で図が大きく動かない)。
   pinned の位置は、計算の結果より優先する (人の手直し)
 - 直交の配線のときは、機器を上下の相手の線の出口へ寄せる (_align)。まっすぐ下ろせる線がまっすぐになる。
-  保存した位置のある図は寄せない (機器を動かさない)
+  直線で描いた図の位置を渡されたときも、人が固定していない機器は寄せ直す (寄せた位置には aligned の印が付く)。
+  寄せを済ませた位置のある図は寄せない (機器を動かさない)
 - 決定論: 同じ入力から同じ座標。並べ替えの同点は ID の自然な順で決める
 
 配置の口: 入力は SiteGraph と保存した位置、出力は Placement (座標と線の折れ点)。
@@ -93,6 +94,9 @@ def _layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_ro
     back = {round(float(b), 1): float(a) for a, b in (positions or {}).get("rows") or []}
     if back:
         saved = {k: s if s.get("pinned") else {**s, "y": back.get(round(float(s["y"]), 1), s["y"])} for k, s in saved.items()}
+    # 直交で、保存した位置が直交の寄せを済ませていない (直線で描いた図の位置、寄せの無い版の位置) ときは、
+    # 人が固定していない機器を寄せ直す。並びの順は保存した位置のまま。済ませた印 (aligned) のある位置は動かさない
+    realign = routing == "ortho" and bool(saved) and not (positions or {}).get("aligned")
     grown: list[list[float]] = []
     pair_of: dict[str, str] = {}
     for a, b in g.pairs:
@@ -111,7 +115,9 @@ def _layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_ro
     # 初めの順: 保存した x、無ければ (ゾーン, ID の自然な順)
     def init_key(nid: str):
         s = saved.get(nid)
-        return (0, float(s["x"]), "", []) if s else (1, 0.0, g.nodes[nid].zone, natural_key(nid))
+        if s and realign:        # 折り返した段は行ごとに (x だけで並べると、行をまたいで混ざる)
+            return (0, float(s["y"]), float(s["x"]), [])
+        return (0, 0.0, float(s["x"]), []) if s else (1, 0.0, 0.0, g.nodes[nid].zone, natural_key(nid))
 
     for t in order:
         rows[t].sort(key=init_key)
@@ -218,7 +224,7 @@ def _layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_ro
 
     # 直交の配線: 上下の相手と線の出口の x をそろえ、まっすぐ下ろせる線をまっすぐにする。
     # 出口の位置は相手の並びで決まり、寄せると変わりうるので、数回くり返して折れ曲がりの最も少ない配置を採る
-    if routing == "ortho" and not saved and pos:
+    if routing == "ortho" and (not saved or realign) and pos:
         ys0 = [y for ys in row_y.values() for y in ys]
         best = None
         for k in range(ALIGN_ROUNDS + 1):
@@ -244,7 +250,11 @@ def _layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_ro
         pos = {k: (round(x + dx, 1), y) for k, (x, y) in pos.items()}
     # 保存した位置のある機器はその位置に戻す。図の幅と右の帯は、戻した後の位置から決める
     # (戻す前の仮の配置の幅を使うと、右に余白が付く)
-    if saved and pos:
+    if realign:
+        for nid, s in saved.items():
+            if nid in pos and s.get("pinned"):
+                pos[nid] = (float(s["x"]), float(s["y"]))
+    elif saved and pos:
         pos = _keep_saved(g, pos, saved, adj, row_y, widths)
     maxx = max((x + widths.get(k, NODE_W) / 2 for k, (x, _) in pos.items()), default=MARGIN + LABEL_W + NODE_W / 2)
     maxy = max((y for _, y in pos.values()), default=MARGIN) + NODE_H / 2
@@ -292,6 +302,8 @@ def _layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_ro
         "short-ids": short,
         "link-ids": {g.links[i].id: v for i, v in lids.items()},
     }
+    if routing == "ortho":
+        out.positions["aligned"] = True        # 直交の寄せを済ませた位置 (次に描くときは動かさない)
     if grown:
         out.positions["rows"] = grown          # 行の y: 広げる前 → 後
     return out

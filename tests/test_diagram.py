@@ -666,3 +666,29 @@ def test_auto_routing_follows_links_not_nodes():
     assert dense.metrics["nodes"] < sparse.metrics["nodes"]                 # 機器は dense の方が少ない
     assert dense.metrics["links"] > 25 >= sparse.metrics["links"]
     assert dense.metrics["routing"] == "straight" and sparse.metrics["routing"] == "ortho"
+
+
+def test_ortho_realigns_positions_saved_from_a_straight_drawing():
+    """直線で描いて保存した位置を直交に渡すと、固定していない機器は寄せ直す (初回の直交と同じ図)。寄せた後は動かさない。"""
+    from d2v.diagram.synth import enterprise
+    n = copy.deepcopy(NOTATION)
+    n.pop("split", None)
+    for m in (_m("sample_topology_medium.yaml"), _m("sample_topology_large.yaml"), enterprise(12)):   # 12 拠点は段を折り返す
+        s = render(m, notation=n, routing="straight")
+        assert "aligned" not in s.positions
+        first = render(m, notation=n, routing="ortho")
+        a = render(m, notation=n, routing="ortho", positions=s.positions)
+        assert a.svg == first.svg and a.positions["aligned"] is True
+        assert render(m, notation=n, routing="ortho", positions=a.positions).svg == a.svg      # 寄せた位置は動かさない
+    # 寄せを済ませた位置は、線がまっすぐでなくても動かさない (人がファイルで直した位置など)
+    m = _m("sample_topology_medium.yaml")
+    moved = copy.deepcopy(first_pos := render(m, notation=n, routing="ortho").positions)
+    nid = next(iter(moved["nodes"]))
+    moved["nodes"][nid]["x"] += 7
+    assert render(m, notation=n, routing="ortho", positions=moved).positions["nodes"][nid]["x"] == first_pos["nodes"][nid]["x"] + 7
+    # 人が固定した機器は、寄せ直すときもその位置のまま
+    s = render(m, notation=n, routing="straight").positions
+    s["nodes"][nid] = {"x": s["nodes"][nid]["x"] + 33, "y": s["nodes"][nid]["y"] + 21, "pinned": True}
+    d = render(m, notation=n, routing="ortho", positions=s)
+    got = d.positions["nodes"][nid]
+    assert (got["x"], got["pinned"]) == (s["nodes"][nid]["x"], True)
