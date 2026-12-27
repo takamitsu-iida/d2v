@@ -237,7 +237,12 @@ def _layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_ro
     if pos:
         minx = min(x - widths.get(k, NODE_W) / 2 for k, (x, _) in pos.items())
         dx = MARGIN + LABEL_W - minx
-        pos = {k: (x + dx, y) for k, (x, y) in pos.items()}
+        # 保存する位置と同じ 0.1 の刻みに丸める (保存した位置で描き直しても、線の座標まで同じ図になるように)
+        pos = {k: (round(x + dx, 1), y) for k, (x, y) in pos.items()}
+    # 保存した位置のある機器はその位置に戻す。図の幅と右の帯は、戻した後の位置から決める
+    # (戻す前の仮の配置の幅を使うと、右に余白が付く)
+    if saved and pos:
+        pos = _keep_saved(g, pos, saved, adj, row_y, widths)
     maxx = max((x + widths.get(k, NODE_W) / 2 for k, (x, _) in pos.items()), default=MARGIN + LABEL_W + NODE_W / 2)
     maxy = max((y for _, y in pos.values()), default=MARGIN) + NODE_H / 2
 
@@ -255,10 +260,6 @@ def _layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_ro
         maxx = bx + NODE_W + 32
         maxy = max(maxy, MARGIN + bh)
 
-    if saved:
-        pos = _keep_saved(g, pos, saved, adj, row_y, widths)
-        maxx = max(maxx, max(x + widths.get(k, NODE_W) / 2 for k, (x, _) in pos.items()) + (32 if band_box else 0))
-        maxy = max(maxy, max(y for _, y in pos.values()) + NODE_H / 2)
     label_at: dict[tuple[int, int], float] = {}
     if routing == "ortho":
         # 直交の配線 (実験)。線の数だけ行の間を広げるので、座標・段の y・図の高さも受け取り直す

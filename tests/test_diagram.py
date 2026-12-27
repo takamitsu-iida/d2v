@@ -640,3 +640,16 @@ def test_ortho_link_ids_do_not_overlap_other_lines():
     assert hits and not any(hits)
     # 今の直線の図の ID の位置は変えない
     assert 'paint-order' not in render(_m("sample_topology_medium.yaml"), notation=NOTATION).svg
+
+
+@pytest.mark.parametrize("routing", ["straight", "ortho"])
+@pytest.mark.parametrize("name", ["sample_topology_medium.yaml", "sample_topology_large.yaml", "sample_enterprise_sites.yaml"])
+def test_redraw_with_saved_positions_gives_the_same_svg(name, routing):
+    """保存した位置を渡して描き直すと、初回と同じ図になる (幅に余白が付かず、線の座標もずれない)。"""
+    n = copy.deepcopy(NOTATION)
+    n.pop("split", None)                    # 1 枚に描く (幅の広い図で差が出やすい)
+    m = _m(name)
+    a = render(m, notation=n, routing=routing)
+    b = render(m, notation=n, routing=routing, positions=copy.deepcopy(a.positions))
+    assert b.placement.width == a.placement.width
+    assert b.svg == a.svg
