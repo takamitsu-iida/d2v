@@ -4,6 +4,8 @@
 - 段の中の並べ方は重心法で交差を減らす。冗長の組は 1 つの塊として動かし、A 系を左に置く
 - 保存した位置 (positions) があれば、並べ方の初めの順に使う (少しの変更で図が大きく動かない)。
   pinned の位置は、計算の結果より優先する (人の手直し)
+- 直交の配線のときは、機器を上下の相手の線の出口へ寄せる (_align)。まっすぐ下ろせる線がまっすぐになる。
+  保存した位置のある図は寄せない (機器を動かさない)
 - 決定論: 同じ入力から同じ座標。並べ替えの同点は ID の自然な順で決める
 
 配置の口: 入力は SiteGraph と保存した位置、出力は Placement (座標と線の折れ点)。
@@ -25,6 +27,8 @@ BAND_GAP = 120
 MARGIN = 40
 LABEL_W = 110         # 左の段の名前
 SWEEPS = 4
+ALIGN_ROUNDS = 3      # 直交: 機器を相手の線の出口へ寄せる回数 (寄せると出口の並びが変わりうるので、引き直して確かめる)
+ALIGN_SWEEPS = 8      # 直交: 1 回の中で、行を上から下・下から上へなぞる回数
 ICON_CY = -12         # ノードの中心からアイコンの中心まで
 
 
@@ -209,6 +213,21 @@ def _layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_ro
         for nid, x in zip(ids, xs):
             pos[nid] = (x, y)
 
+    # 直交の配線: 上下の相手と線の出口の x をそろえ、まっすぐ下ろせる線をまっすぐにする。
+    # 出口の位置は相手の並びで決まり、寄せると変わりうるので、数回くり返して折れ曲がりの最も少ない配置を採る
+    if routing == "ortho" and not saved and pos:
+        ys0 = [y for ys in row_y.values() for y in ys]
+        best = None
+        for k in range(ALIGN_ROUNDS + 1):
+            o = ortho.route(g, pos, ys0, set(), NODE_W, NODE_H, widths)
+            score = (sum(len(p) - 2 for p in o.routes.values()),
+                     round(sum(abs(b[0] - a[0]) for p in o.routes.values() for a, b in zip(p, p[1:])), 1), k)
+            if best is None or score < best[0]:
+                best = (score, pos)
+            if k < ALIGN_ROUNDS:
+                pos = _align(g, [ids for _, ids in lines], pos, o, pair_of, step_of)
+        pos = best[1]
+
     # 人が動かした位置を優先する
     for nid, s in saved.items():
         if nid in pos and s.get("pinned"):
@@ -272,6 +291,56 @@ def _layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_ro
     if grown:
         out.positions["rows"] = grown          # 行の y: 広げる前 → 後
     return out
+
+
+def _align(g: SiteGraph, rows: list[list[str]], pos: dict[str, tuple[float, float]], o: Any,
+           pair_of: dict[str, str], step_of) -> dict[str, tuple[float, float]]:
+    """行ごとに、機器を「相手の線の出口の真上・真下」へ寄せる (Sugiyama 法の座標の割り当て。Brandes–Köpf と同じねらい)。
+    寄せたい位置は、隣り合う行の相手ごとの「線がまっすぐになる x」の中央値 (奇数なら 1 本がまっすぐ、偶数なら左右対称)。
+    行の中の順番と最小の間隔、組の隣り合わせは保ち、寄せたい位置との差の 2 乗の和が最小になる位置を採る。"""
+    x = {nid: p[0] for nid, p in pos.items()}
+    ends: dict[str, list[tuple[int, str]]] = {}
+    for i in sorted(o.direct):
+        lk = g.links[i]
+        ends.setdefault(lk.a, []).append((i, lk.b))
+        ends.setdefault(lk.b, []).append((i, lk.a))
+
+    def want(u: str) -> float | None:
+        ts = sorted(x[v] + (o.attach[(i, v)] - pos[v][0]) - (o.attach[(i, u)] - pos[u][0]) for i, v in ends.get(u, ()))
+        if not ts:
+            return None
+        m = len(ts) // 2
+        return ts[m] if len(ts) % 2 else (ts[m - 1] + ts[m]) / 2
+
+    def settle(ids: list[str]) -> None:
+        c = [0.0]
+        for k in range(1, len(ids)):
+            c.append(c[-1] + step_of(ids[k - 1], ids[k]))
+        at = {nid: k for k, nid in enumerate(ids)}
+        pool: list[list[float]] = []               # [重みつきの和, 重み, 機器の数]。z = x - c は左から右へ減らない
+        for blk in _blocks(ids, pair_of):
+            ws = [(want(n), at[n]) for n in blk]
+            tg = [w - c[k] for w, k in ws if w is not None]
+            if tg:
+                cur = [sum(tg), float(len(tg)), len(blk)]
+            else:                                   # 相手のいない機器は今の位置に (ほかの機器を引っぱらない重みで)
+                cur = [sum(x[n] - c[at[n]] for n in blk) / len(blk) * 1e-6, 1e-6, len(blk)]
+            pool.append(cur)
+            while len(pool) > 1 and pool[-2][0] / pool[-2][1] > pool[-1][0] / pool[-1][1]:
+                b = pool.pop()
+                pool[-1] = [pool[-1][0] + b[0], pool[-1][1] + b[1], pool[-1][2] + b[2]]
+        k = 0
+        for s, w, n in pool:
+            for nid in ids[k:k + int(n)]:
+                x[nid] = s / w + c[at[nid]]
+            k += int(n)
+
+    for _ in range(ALIGN_SWEEPS):
+        for ids in rows:
+            settle(ids)
+        for ids in reversed(rows):
+            settle(ids)
+    return {nid: (round(x[nid], 1), p[1]) for nid, p in pos.items()}
 
 
 def _keep_saved(g: SiteGraph, pos: dict[str, tuple[float, float]], saved: dict[str, Any],

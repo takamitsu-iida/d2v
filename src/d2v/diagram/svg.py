@@ -254,7 +254,7 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
     chips: dict[tuple[str, str], list[tuple[float, float, str]]] = {}     # (機器, 辺) → (x, y, インタフェース名)
     placer = None
     if pl.routing == "ortho":                 # 直交: 線の ID は、ほかの線・機器・文字に重ならない所に置く
-        from d2v.diagram.ortho import LabelPlacer
+        from d2v.diagram.ortho import LabelPlacer, path_d
         placer = LabelPlacer(pl.pos, pl.routes, pl.widths, NODE_W, NODE_H, {i: (lk.a, lk.b) for i, lk in enumerate(g.links)})
     for i, lk in enumerate(g.links):
         pts = pl.routes.get(i)
@@ -274,7 +274,10 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
             color = status_pal[lstat]
         pts = [(px, py + over[nid]) if over.get(nid) and nid in pl.pos and abs(py - (pl.pos[nid][1] + NODE_H / 2 - 2)) < 0.5
                else (px, py) for (px, py), nid in zip(pts, [lk.a] + [""] * (len(pts) - 2) + [lk.b])]   # 枠を広げた機器の下から出す
-        d = f"M{pts[0][0]:.1f},{pts[0][1]:.1f} " + " ".join(f"L{x:.1f},{y:.1f}" for x, y in pts[1:])
+        if placer is not None:                # 直交: 角を丸め、ほかの線との交差は弧でまたぐ
+            d = path_d(pts, [p for j, p in pl.routes.items() if j != i])
+        else:
+            d = f"M{pts[0][0]:.1f},{pts[0][1]:.1f} " + " ".join(f"L{x:.1f},{y:.1f}" for x, y in pts[1:])
         pat = "dashed" if lstat == "removed" else spec.get("pattern", "solid")
         dash = {"dashed": "6 4", "dotted": "1.5 3", "double-dashed": "8 5"}.get(pat, "")
         da = f' stroke-dasharray="{dash}"' if dash else ""

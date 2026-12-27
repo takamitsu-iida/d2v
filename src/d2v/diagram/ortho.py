@@ -6,6 +6,8 @@
 - 横の区間が重ならない線は同じレーンに入れる。レーンの間隔は一定 (PITCH)。入りきらない隙間は行を下へ広げる
 - 段を飛ばす線は、間の段の機器に当たらない縦の通り道 (機器の間か段の外) を 1 本選んで通す
 - 線の出口は機器の辺に一定の間隔で並べる。並びきらない機器は幅を広げる (node_widths。配置の前に決める)
+- 冗長の組の A 系・B 系へ行く線は、ほかの線の順を崩さない範囲で同じレーンにそろえる (左右対称)
+- 描くとき (path_d): 折れ点は丸め、横の区間がほかの線の縦の区間と交わる所は弧でまたぐ
 - 同じ行の隣どうしの線、管理の帯の機器・人が固定した機器の線は、もとの描き方 (layout._routes) のまま
 
 口: route(g, pos, row_ys, fixed) -> Ortho。pos は行を広げた後の座標。
@@ -23,6 +25,8 @@ RESERVE = 40.0        # 機器の辺からレーンまで (インタフェース
 LANE_GAP = 8.0        # 同じレーンに入れる線どうしの横の隙間
 LABEL_NEAR = 14.0     # インタフェース名の位置 (機器の辺から)
 EPS = 0.5
+CORNER = 6.0          # 折れ点の丸みの半径
+HOP = 4.0             # 交差のまたぎ (横の線が縦の線をまたぐ弧) の半径
 
 
 @dataclass
@@ -31,6 +35,8 @@ class Ortho:
     routes: dict[int, list[tuple[float, float]]]          # 直交で引いた線だけ
     ymap: dict[float, float]                              # 行の y: 広げる前 → 後
     label_at: dict[tuple[int, int], float] = field(default_factory=dict)   # (線, 端 0/1) → 辺からの距離
+    attach: dict[tuple[int, str], float] = field(default_factory=dict)     # (線, 機器) → 線の出る x
+    direct: set[int] = field(default_factory=set)         # 隣り合う行を結ぶ線 (両端の x がそろえば、まっすぐ下りる)
 
 
 def _sides(g: SiteGraph, rows: list[list[str]]) -> dict[tuple[str, str], list[str]]:
@@ -178,8 +184,18 @@ def route(g: SiteGraph, pos: dict[str, tuple[float, float]], row_ys: list[float]
     # 4) レーンの割り当て
     lane: dict[tuple[int, int], int] = {}             # (隙間, 線) → レーン
     lanes_in: dict[int, int] = {}
+    mate = {a: b for a, b in g.pairs} | {b: a for a, b in g.pairs}
+    by_ends: dict[frozenset[str], list[int]] = {}
+    for i in plan:
+        by_ends.setdefault(frozenset((g.links[i].a, g.links[i].b)), []).append(i)
+    twin: dict[int, list[int]] = {}                   # 線 → 冗長の組で鏡写しになる線 (A 系の線と B 系の線)
+    for i in plan:
+        a, b = g.links[i].a, g.links[i].b
+        m = frozenset((mate.get(a, a), mate.get(b, b)))
+        if m != frozenset((a, b)):
+            twin[i] = [j for j in by_ends.get(m, []) if j != i]
     for gp, lst in nets.items():
-        lanes_in[gp] = _lanes(gp, lst, lane)
+        lanes_in[gp] = _lanes(gp, lst, lane, twin)
 
     # 5) 入りきらない隙間は、下の行を広げる
     extra = [0.0] * len(ys)
@@ -218,7 +234,8 @@ def route(g: SiteGraph, pos: dict[str, tuple[float, float]], row_ys: list[float]
         if g.links[i].a != p["a"]:
             pts.reverse()
         routes[i] = _clean(pts)
-    return Ortho(pos=out_pos, routes=routes, ymap=ymap, label_at=label_at)
+    return Ortho(pos=out_pos, routes=routes, ymap=ymap, label_at=label_at, attach=attach,
+                 direct={i for i, p in plan.items() if p["kind"] == "z" and p["col"] is None})
 
 
 def _jog(x1: float, x2: float, lane: dict[tuple[int, int], int], gp: int, i: int, lane_y) -> list[tuple[float, float]]:
@@ -272,8 +289,10 @@ def _column(i: int, a: str, b: str, rows: range, pos: dict[str, tuple[float, flo
     return ("x", key)
 
 
-def _lanes(gp: int, lst: list[tuple[int, float, str, float, str]], lane: dict[tuple[int, int], int]) -> int:
-    """1 つの隙間の線にレーンを割り当て、レーンの数を返す。まっすぐ下りる線はレーンを使わない。"""
+def _lanes(gp: int, lst: list[tuple[int, float, str, float, str]], lane: dict[tuple[int, int], int],
+           twin: dict[int, list[int]] | None = None) -> int:
+    """1 つの隙間の線にレーンを割り当て、レーンの数を返す。まっすぐ下りる線はレーンを使わない。
+    twin (冗長の組で鏡写しになる線) は、ほかの線の順を崩さずにできるなら同じレーンにそろえる。"""
     nets = [(i, min(x1, x2), max(x1, x2), ((x1, d1), (x2, d2))) for i, x1, d1, x2, d2 in lst if abs(x1 - x2) >= EPS]
     nets.sort(key=lambda n: (n[1], n[2], n[0]))
     n = len(nets)
@@ -311,9 +330,69 @@ def _lanes(gp: int, lst: list[tuple[int, float, str, float, str]], lane: dict[tu
             ln += 1
         rows[ln].append((lo, hi))
         placed[v] = ln
+    # 鏡写しの線を同じレーンにそろえる (A 系の線と B 系の線が左右対称になる)
+    idx = {nets[v][0]: v for v in range(n)}
+    below: list[set[int]] = [set() for _ in range(n)]
+    for v in range(n):
+        for u in above[v]:
+            below[u].add(v)
+
+    def fits(v: int, ln: int) -> bool:
+        _, lo, hi, _ = nets[v]
+        return all(placed[u] < ln for u in above[v] if u != v) and all(placed[u] > ln for u in below[v] if u != v) and \
+            not any(placed[u] == ln and nets[u][1] < hi + LANE_GAP and lo - LANE_GAP < nets[u][2] for u in range(n) if u != v)
+
+    for v in range(n):
+        for j in (twin or {}).get(nets[v][0], []):
+            u = idx.get(j)
+            if u is None or u < v or placed[u] == placed[v]:
+                continue
+            lo_v, hi_v = (v, u) if placed[v] < placed[u] else (u, v)      # レーンの数は増やさない: 片方をもう片方へ
+            if fits(lo_v, placed[hi_v]):
+                placed[lo_v] = placed[hi_v]
+            elif fits(hi_v, placed[lo_v]):
+                placed[hi_v] = placed[lo_v]
+    used = sorted(set(placed.values()))
     for v, ln in placed.items():
-        lane[(gp, nets[v][0])] = ln
-    return len(rows)
+        lane[(gp, nets[v][0])] = used.index(ln)
+    return len(used)
+
+
+def path_d(pts: list[tuple[float, float]], others: list[list[tuple[float, float]]],
+           corner: float = CORNER, hop: float = HOP) -> str:
+    """直交の線の SVG のパス。折れ点は丸め、横の区間がほかの線の縦の区間と交わる所は弧でまたぐ
+    (つながっていない交差だと分かるように)。縦・横でない区間のある線は、折れ線のまま。"""
+    if any(abs(a[0] - b[0]) > EPS and abs(a[1] - b[1]) > EPS for a, b in zip(pts, pts[1:])):
+        return f"M{pts[0][0]:.1f},{pts[0][1]:.1f} " + " ".join(f"L{x:.1f},{y:.1f}" for x, y in pts[1:])
+    vert = [(a[0], min(a[1], b[1]), max(a[1], b[1])) for o in others for a, b in zip(o, o[1:]) if abs(a[0] - b[0]) <= EPS]
+    n = len(pts)
+    seglen = [abs(b[0] - a[0]) + abs(b[1] - a[1]) for a, b in zip(pts, pts[1:])]
+    rad = [0.0] + [min(corner, seglen[k - 1] / 2, seglen[k] / 2) for k in range(1, n - 1)] + [0.0]   # 点ごとの丸み
+    out = [f"M{pts[0][0]:.1f},{pts[0][1]:.1f}"]
+    for k in range(n - 1):
+        (ax, ay), (bx, by) = pts[k], pts[k + 1]
+        if abs(ay - by) <= EPS:                       # 横: またぎを入れる
+            sg = 1.0 if bx > ax else -1.0
+            x0, x1 = ax + sg * (rad[k] + hop + 1), bx - sg * (rad[k + 1] + hop + 1)
+            xs = sorted({round(x, 1) for x, y0, y1 in vert if min(x0, x1) <= x <= max(x0, x1) and y0 + 1 < ay < y1 - 1},
+                        reverse=sg < 0)
+            last = None
+            for x in xs:
+                if last is not None and abs(x - last) < 2 * hop + 1:
+                    continue                          # 近すぎる 2 本目はまたがない (弧が重なる)
+                out.append(f"L{x - sg * hop:.1f},{ay:.1f} A{hop:g},{hop:g} 0 0 {1 if sg > 0 else 0} {x + sg * hop:.1f},{ay:.1f}")
+                last = x
+            ex, ey = bx - sg * rad[k + 1], by
+        else:
+            sg = 1.0 if by > ay else -1.0
+            ex, ey = bx, by - sg * rad[k + 1]
+        out.append(f"L{ex:.1f},{ey:.1f}")
+        if rad[k + 1] > 0:                            # 次の区間へ、角を丸めて曲がる
+            cx, cy = pts[k + 2]
+            dx = (cx > bx) - (cx < bx) if abs(cx - bx) > EPS else 0
+            dy = (cy > by) - (cy < by) if abs(cy - by) > EPS else 0
+            out.append(f"Q{bx:.1f},{by:.1f} {bx + dx * rad[k + 1]:.1f},{by + dy * rad[k + 1]:.1f}")
+    return " ".join(out)
 
 
 class LabelPlacer:
@@ -377,6 +456,14 @@ class LabelPlacer:
                 cy = lo + (hi - lo) * t
                 cands.append(((ax + 3, cy - h, ax + 7 + width, cy + h), (ax + 5, cy, "start")))
                 cands.append(((ax - 7 - width, cy - h, ax - 3, cy + h), (ax - 5, cy, "end")))
+        for (ax, ay), (bx, by) in segs:               # すぐ脇がふさがっているとき (LAG の印など): その外側
+            if abs(ax - bx) > EPS:
+                continue
+            lo, hi = min(ay, by) + h + 2, max(ay, by) - h - 2
+            if hi >= lo:
+                cy = (lo + hi) / 2
+                cands.append(((ax + 36, cy - h, ax + 40 + width, cy + h), (ax + 38, cy, "start")))
+                cands.append(((ax - 40 - width, cy - h, ax - 36, cy + h), (ax - 38, cy, "end")))
         for (ax, ay), (bx, by) in segs:               # 縦の区間で両脇がふさがっているとき: 線の上に縦書き
             if abs(ax - bx) > EPS:
                 continue

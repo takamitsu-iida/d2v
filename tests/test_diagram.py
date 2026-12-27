@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 import copy
 import subprocess
 import sys
@@ -521,6 +522,84 @@ def test_saved_positions_keep_nodes_in_place(routing):
         a = render(m, notation=n, routing=routing, **kw)
         b = render(m, notation=n, routing=routing, positions=a.positions, **kw)
         assert stability(a.positions, b.positions)["moved"] == 0 and a.positions == b.positions
+
+
+def test_ortho_aligns_nodes_so_links_run_straight():
+    """直交: 機器を上下の相手の線の出口へ寄せる。まっすぐ下りる線が増え、折れ点が減る。順番と間隔は保つ。"""
+    import sys
+    lay = sys.modules["d2v.diagram.layout"]
+    from d2v.diagram import build
+
+    def stat(pl):
+        bends = sum(len(p) - 2 for p in pl.routes.values())
+        return bends, sum(1 for p in pl.routes.values() if len(p) == 2 and abs(p[0][0] - p[1][0]) < 0.5)
+
+    for name, straight in (("sample_topology_small.yaml", 5), ("sample_topology_medium.yaml", 4)):
+        g = build(_m(name), NOTATION, aggregate=False)
+        after = lay.layout(g, None, routing="ortho")
+        rounds, lay.ALIGN_ROUNDS = lay.ALIGN_ROUNDS, 0
+        try:
+            before = lay.layout(g, None, routing="ortho")
+        finally:
+            lay.ALIGN_ROUNDS = rounds
+        (b0, s0), (b1, s1) = stat(before), stat(after)
+        assert b1 < b0 and s1 > s0 and s1 >= straight, (name, b0, s0, b1, s1)
+        assert after.height <= before.height
+        # 行の中の順番は変えず、機器は重ならない
+        rows: dict[float, list[tuple[float, str]]] = {}
+        for nid, (x, y) in after.pos.items():
+            rows.setdefault(y, []).append((x, nid))
+        for y, lst in rows.items():
+            lst.sort()
+            assert [n for _, n in lst] == [n for _, n in sorted((before.pos[n][0], n) for _, n in lst)]
+            for (xa, a), (xb, b) in zip(lst, lst[1:]):
+                assert xb - xa >= (after.widths.get(a, lay.NODE_W) + after.widths.get(b, lay.NODE_W)) / 2 + lay.GAP_X - 0.2
+        assert lay.layout(g, None, routing="ortho").pos == after.pos                 # 決定論
+    # 直線の図の位置は変えない
+    g = build(_m("sample_topology_medium.yaml"), NOTATION, aggregate=False)
+    s = lay.layout(g, None, routing="straight")
+    rounds, lay.ALIGN_ROUNDS = lay.ALIGN_ROUNDS, 0
+    try:
+        assert lay.layout(g, None, routing="straight").pos == s.pos
+    finally:
+        lay.ALIGN_ROUNDS = rounds
+
+
+def test_ortho_path_rounds_corners_and_hops_over_crossings():
+    """直交の線: 折れ点は丸め、横の区間がほかの線の縦の区間と交わる所は弧でまたぐ。"""
+    from d2v.diagram.ortho import path_d
+    z = [(0.0, 0.0), (0.0, 50.0), (100.0, 50.0), (100.0, 100.0)]
+    d = path_d(z, [])
+    assert d == "M0.0,0.0 L0.0,44.0 Q0.0,50.0 6.0,50.0 L94.0,50.0 Q100.0,50.0 100.0,56.0 L100.0,100.0"
+    d = path_d(z, [[(40.0, 0.0), (40.0, 100.0)], [(70.0, 60.0), (70.0, 100.0)], [(3.0, 0.0), (3.0, 100.0)]])
+    assert d.count(" A4,4 ") == 1 and "L36.0,50.0 A4,4 0 0 1 44.0,50.0" in d       # 交わる 1 本だけ。角のすぐ脇はまたがない
+    assert "A4,4 0 0 0 36.0,50.0" in path_d(z[::-1], [[(40.0, 0.0), (40.0, 100.0)]])   # 右から左でも上へふくらむ
+    assert path_d([(0.0, 0.0), (0.0, 4.0), (30.0, 4.0)], []).startswith("M0.0,0.0 L0.0,2.0 Q0.0,4.0 2.0,4.0")   # 短い区間は丸みを小さく
+    assert path_d([(0.0, 0.0), (30.0, 40.0)], []) == "M0.0,0.0 L30.0,40.0"          # 斜めの線はそのまま
+    m = _m("sample_topology_medium.yaml")
+    o = render(m, notation=NOTATION, routing="ortho", aggregate=False)
+    assert " Q" in o.svg and " A4,4 " in o.svg
+    s = render(m, notation=NOTATION, aggregate=False).svg                             # 直線の図は変えない
+    assert " A4,4 " not in s and not re.search(r'class="link"[^>]*>(?:<title>[^<]*</title>)?<path d="[^"]*Q', s)
+
+
+def test_ortho_pair_links_share_a_lane():
+    """直交: 冗長の組の A 系・B 系へ行く線は、同じ高さで折れる (左右対称)。"""
+    from d2v.diagram import build
+    lay = sys.modules["d2v.diagram.layout"]
+    g = build(_m("sample_topology_medium.yaml"), NOTATION, aggregate=False)
+    pl = lay.layout(g, None, routing="ortho")
+    mate = {a: b for a, b in g.pairs} | {b: a for a, b in g.pairs}
+    seen = 0
+    for i, lk in enumerate(g.links):
+        for j, other in enumerate(g.links):
+            if j <= i or lk.a != other.a or mate.get(lk.b) != other.b or i not in pl.routes or j not in pl.routes:
+                continue
+            ys = [sorted({y for (x0, y), (x1, y1) in zip(p, p[1:]) if abs(y - y1) < 0.5}) for p in (pl.routes[i], pl.routes[j])]
+            if len(ys[0]) == 1 and len(ys[1]) == 1:
+                seen += 1
+                assert ys[0] == ys[1], (lk.id, other.id)
+    assert seen
 
 
 def test_ortho_link_ids_do_not_overlap_other_lines():
