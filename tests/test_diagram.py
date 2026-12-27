@@ -386,3 +386,134 @@ def test_concept():
     s = render(enterprise(300), notation=NOTATION, view="concept")
     assert s.metrics["types"] == 4 and s.metrics["off_type"] == 2 and "型と違う拠点 2" in s.svg
     assert any("S0194, S0291" in w for w in s.warnings)
+
+
+# ---- 直交の配線 (実験。layout.routing: ortho / render(routing="ortho")) ----
+
+def _segments(d):
+    return [(i, a, b) for i, pts in d.placement.routes.items() for a, b in zip(pts, pts[1:])]
+
+
+def _same_line_overlaps(d) -> int:
+    """別の線どうしで、同じ直線の上に重なって引かれた区間の数。"""
+    segs, n = _segments(d), 0
+    for k, (i, a, b) in enumerate(segs):
+        for j, c, e in segs[k + 1:]:
+            if i == j:
+                continue
+            for ax in (0, 1):
+                o = 1 - ax
+                if abs(a[o] - b[o]) < .5 and abs(c[o] - e[o]) < .5 and abs(a[o] - c[o]) < 2:
+                    lo, hi = max(min(a[ax], b[ax]), min(c[ax], e[ax])), min(max(a[ax], b[ax]), max(c[ax], e[ax]))
+                    n += hi - lo > 2
+    return n
+
+
+def test_ortho_is_opt_in():
+    m = _m("sample_topology_medium.yaml")
+    assert render(m, notation=NOTATION).svg == render(m, notation=NOTATION, routing="straight").svg
+    n = copy.deepcopy(NOTATION)
+    n.setdefault("layout", {})["routing"] = "ortho"
+    assert render(m, notation=n).svg == render(m, notation=NOTATION, routing="ortho").svg != render(m, notation=NOTATION).svg
+
+
+@pytest.mark.parametrize("name", ["sample_topology_small.yaml", "sample_topology_medium.yaml", "sample_campus_cisco.yaml"])
+def test_ortho_lines_are_axis_aligned_and_apart(name):
+    d = render(_m(name), notation=NOTATION, routing="ortho", aggregate=False)
+    for _i, a, b in _segments(d):
+        assert abs(a[0] - b[0]) < .5 or abs(a[1] - b[1]) < .5      # 縦か横だけ
+    assert _same_line_overlaps(d) == 0                             # 線どうしが 1 本に重ならない
+    assert d.metrics["node_hits"] == 0 and d.metrics["overlaps"] == 0
+    assert d.metrics["tier_violations"] == 0 and d.metrics["pair_violations"] == 0
+
+
+def test_ortho_lanes_are_evenly_spaced():
+    from d2v.diagram.ortho import PITCH
+    d = render(_m("sample_topology_medium.yaml"), notation=NOTATION, routing="ortho", aggregate=False)
+    rows = sorted({round(y, 1) for _, y in d.placement.pos.values()})
+    ys = sorted({round(a[1], 1) for _i, a, b in _segments(d) if abs(a[1] - b[1]) < .5 and abs(a[0] - b[0]) > 1})
+    for lo, hi in zip(rows, rows[1:]):
+        lane = [y for y in ys if lo + 33 < y < hi - 33]
+        assert all(abs((q - p) - PITCH) < .01 for p, q in zip(lane, lane[1:])), lane
+
+
+def test_ortho_deterministic_and_stable_with_saved_positions():
+    m = _m("sample_topology_medium.yaml")
+    a = render(m, notation=NOTATION, routing="ortho")
+    b = render(copy.deepcopy(m), notation=NOTATION, routing="ortho")
+    assert a.svg == b.svg
+    c = render(m, notation=NOTATION, routing="ortho", positions=a.positions)
+    assert stability(a.positions, c.positions)["moved"] == 0
+
+
+def test_ortho_port_chips():
+    from d2v.diagram.ports import common_prefix as _common_prefix
+    assert _common_prefix(["Gi1/0/1", "Gi1/0/3"]) == "Gi1/0/" and _common_prefix(["eth0", "eth1"]) == "eth"
+    assert _common_prefix(["Gi0/1", "Po1"]) == "" and _common_prefix(["Gi0/1"]) == ""
+    m = _m("sample_topology_medium.yaml")
+    d = render(m, notation=NOTATION, routing="ortho", aggregate=False)
+    assert 'class="port"' in d.svg and "<title>GigabitEthernet0/3</title>" in d.svg      # 名前の全体はチップの title に残す
+    assert 'data-host="srv-dist-01" data-side="bottom"' in d.svg and ">Gi0/</text>" in d.svg
+    assert 'class="port"' not in render(m, notation=NOTATION, aggregate=False).svg       # 今の直線の図には出さない
+
+
+def test_ortho_widens_nodes_for_ports_at_even_pitch():
+    m = _m("sample_topology_large.yaml")
+    d = render(m, notation=NOTATION, routing="ortho", view="zone", zone="dc-core", aggregate=False)
+    w = d.placement.widths
+    assert w.get("spine-01", 0) > 132 and "spine-01" not in render(m, notation=NOTATION, view="zone", zone="dc-core").placement.widths
+    assert d.metrics["overlaps"] == 0 and d.metrics["node_hits"] == 0
+    # 1 つの辺から出る線の出口は一定の間隔で、機器の幅に収まる
+    lk = d.graph.links
+    xs = sorted(pts[0][0] if lk[i].a == "spine-01" else pts[-1][0] for i, pts in d.placement.routes.items()
+                if "spine-01" in (lk[i].a, lk[i].b) and (pts[0] if lk[i].a == "spine-01" else pts[-1])[1] > d.placement.pos["spine-01"][1])
+    gaps = {round(q - p, 3) for p, q in zip(xs, xs[1:])}
+    assert len(xs) >= 3 and len(gaps) == 1
+    cx = d.placement.pos["spine-01"][0]
+    assert cx - w["spine-01"] / 2 <= xs[0] and xs[-1] <= cx + w["spine-01"] / 2
+
+
+def test_auto_routing_picks_by_growth():
+    n = copy.deepcopy(NOTATION)
+    n.pop("split", None)
+    # 小さい・中くらいの図は直交、1 枚に詰め込んだ大きい図 (直交だと行の間に線が入りきらない) は直線
+    for name, want in (("sample_topology_small.yaml", "ortho"), ("sample_topology_medium.yaml", "ortho"),
+                       ("sample_topology_large.yaml", "straight")):
+        m = _m(name)
+        d = render(m, notation=n, routing="auto", aggregate=False)
+        assert d.metrics["routing"] == want == d.placement.routing == d.positions["routing"], name
+        assert d.svg == render(m, notation=n, routing=want, aggregate=False).svg       # 選んだ方式で描いた図そのもの
+    a = d.metrics["routing_auto"]
+    assert a["height_ratio"] > a["max_height_ratio"] and a["length_ratio"] > a["max_length_ratio"]
+    assert "routing" not in render(_m("sample_topology_medium.yaml"), notation=n).positions   # auto でなければ残さない
+
+
+def test_auto_routing_thresholds_from_notation_and_sticky():
+    m = _m("sample_topology_medium.yaml")
+    n = copy.deepcopy(NOTATION)
+    n["layout"] = {**(n.get("layout") or {}), "routing": "auto", "auto-max-length-ratio": 1.2}
+    assert render(m, notation=n, aggregate=False).metrics["routing"] == "straight"          # 規約の閾値を厳しくすると直線
+    # 前に選んだ方式は、閾値を少し越えただけでは変えない
+    from d2v.diagram import build
+    from d2v.diagram.layout import layout
+    g = build(m, NOTATION, aggregate=False)
+    base = layout(g, None, routing="auto")
+    lr = base.auto["length_ratio"]
+    assert layout(g, None, routing="auto", auto_max_length=lr * 0.95).routing == "straight"
+    kept = layout(g, {"routing": "ortho"}, routing="auto", auto_max_length=lr * 0.95)
+    assert kept.routing == "ortho" and kept.auto["kept"] == "ortho"
+    assert layout(g, {"routing": "straight"}, routing="auto", auto_max_length=lr * 1.05).routing == "straight"
+    with pytest.raises(ValueError):
+        render(m, notation=NOTATION, routing="diagonal")
+
+
+@pytest.mark.parametrize("routing", ["straight", "ortho", "auto"])
+def test_saved_positions_keep_nodes_in_place(routing):
+    """保存した位置を渡して描き直しても機器は動かない。行を折り返す図・直交で行を広げた図でも。"""
+    n = copy.deepcopy(NOTATION)
+    n.pop("split", None)
+    m = _m("sample_topology_large.yaml")
+    for kw in ({"aggregate": False}, {"view": "zone", "zone": "dc-server"}):
+        a = render(m, notation=n, routing=routing, **kw)
+        b = render(m, notation=n, routing=routing, positions=a.positions, **kw)
+        assert stability(a.positions, b.positions)["moved"] == 0 and a.positions == b.positions

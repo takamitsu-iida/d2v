@@ -39,6 +39,10 @@ class Placement:
     origin_x: float                                     # 図の左端 (保存した位置より左に新しい機器を置いたとき負)
     short_ids: dict[str, str]                           # ノードの短い ID
     link_ids: dict[int, str]                            # links の添え字 → L001
+    widths: dict[str, float] = field(default_factory=dict)   # 幅が NODE_W と違う機器 (直交の配線で、ポートの多い機器)
+    routing: str = "straight"                           # 線の引き方: straight (斜めの直線) | ortho (直交。ortho.py)
+    auto: dict[str, Any] = field(default_factory=dict)  # routing="auto" で選んだときの根拠 (膨らみの比と閾値)
+    label_at: dict[tuple[int, int], float] = field(default_factory=dict)   # (線, 端 0/1) → インタフェース名の辺からの距離
     positions: dict[str, Any] = field(default_factory=dict)   # 保存する形
 
 
@@ -59,8 +63,44 @@ def _blocks(row: list[str], pair_of: dict[str, str]) -> list[list[str]]:
     return out
 
 
-def layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_row: int = 0) -> Placement:
+AUTO_MAX_HEIGHT = 1.3     # 直交の図の高さが直線のこの倍を超えたら直線 (行の間に線が入りきらず、行を広げた量)
+AUTO_MAX_LENGTH = 2.0     # 直交の線の長さの合計が直線のこの倍を超えたら直線 (遠回りの量)
+AUTO_KEEP = 0.15          # 前に選んだ方式は、閾値をこの割合だけ越えるまで変えない (編集のたびに切り替わらないように)
+
+
+def _length(pl: Placement) -> float:
+    return sum(((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5 for p in pl.routes.values() for a, b in zip(p, p[1:]))
+
+
+def layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_row: int = 0,
+           routing: str = "straight", auto_max_height: float = AUTO_MAX_HEIGHT,
+           auto_max_length: float = AUTO_MAX_LENGTH) -> Placement:
+    """routing: "straight" (斜めの直線) | "ortho" (直交) | "auto" (両方を描き、直交が膨らみすぎなければ直交)。
+    auto は直交にしたときの膨らみ (図の高さと線の長さの、直線に対する比) で決める。選んだ方式は保存する位置に
+    routing として残し、次に渡されたときは閾値を少し越えるまで変えない。"""
+    if routing != "auto":
+        return _layout(g, positions, max_per_row=max_per_row, routing=routing)
+    s = _layout(g, positions, max_per_row=max_per_row, routing="straight")
+    o = _layout(g, positions, max_per_row=max_per_row, routing="ortho")
+    hr = o.height / s.height if s.height else 1.0
+    lr = _length(o) / max(1.0, _length(s))
+    before = (positions or {}).get("routing")
+    k = 1 + AUTO_KEEP if before == "ortho" else 1 - AUTO_KEEP if before == "straight" else 1.0
+    pick = o if hr <= auto_max_height * k and lr <= auto_max_length * k else s
+    pick.auto = {"height_ratio": round(hr, 2), "length_ratio": round(lr, 2),
+                 "max_height_ratio": auto_max_height, "max_length_ratio": auto_max_length, "kept": before}
+    pick.positions["routing"] = pick.routing
+    return pick
+
+
+def _layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_row: int = 0,
+            routing: str = "straight") -> Placement:
     saved = (positions or {}).get("nodes") or {}
+    # 直交の配線で行を下へ広げた図の位置は、広げる前の y に戻して読む (段が変わったかどうかを、広げる前の行で比べる)
+    back = {round(float(b), 1): float(a) for a, b in (positions or {}).get("rows") or []}
+    if back:
+        saved = {k: s if s.get("pinned") else {**s, "y": back.get(round(float(s["y"]), 1), s["y"])} for k, s in saved.items()}
+    grown: list[list[float]] = []
     pair_of: dict[str, str] = {}
     for a, b in g.pairs:
         pair_of[a], pair_of[b] = b, a
@@ -140,9 +180,17 @@ def layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_row
         else:
             lines.append((t, ids))
 
+    # 直交の配線では、線の出口を一定の間隔で並べられるだけ機器の幅を広げる
+    widths: dict[str, float] = {}
+    if routing == "ortho":
+        from d2v.diagram import ortho
+        widths = ortho.node_widths(g, [ids for _, ids in lines], NODE_W)
+
+    def step_of(u: str, v: str) -> float:          # 隣り合う機器の中心の間
+        return (widths.get(u, NODE_W) + widths.get(v, NODE_W)) / 2 + GAP_X
+
     # 座標: 段ごとに左から詰め、上の段の相手の真下に寄せる
     pos: dict[str, tuple[float, float]] = {}
-    step = NODE_W + GAP_X
     row_y: dict[str, list[float]] = {}
     for ri, (t, ids) in enumerate(lines):
         y = MARGIN + 30 + ri * ROW_H + NODE_H / 2
@@ -155,6 +203,7 @@ def layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_row
         cur = None
         for i, nid in enumerate(ids):
             w = want[i]
+            step = step_of(ids[i - 1], nid) if i else 0.0
             x = (cur + step) if cur is not None else (w if w is not None else 0.0)
             if w is not None and (cur is None or w > cur + step):
                 x = w
@@ -181,10 +230,10 @@ def layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_row
 
     # 全体を右へずらして左端をそろえる
     if pos:
-        minx = min(x for x, _ in pos.values()) - NODE_W / 2
+        minx = min(x - widths.get(k, NODE_W) / 2 for k, (x, _) in pos.items())
         dx = MARGIN + LABEL_W - minx
         pos = {k: (x + dx, y) for k, (x, y) in pos.items()}
-    maxx = max((x for x, _ in pos.values()), default=MARGIN + LABEL_W) + NODE_W / 2
+    maxx = max((x + widths.get(k, NODE_W) / 2 for k, (x, _) in pos.items()), default=MARGIN + LABEL_W + NODE_W / 2)
     maxy = max((y for _, y in pos.values()), default=MARGIN) + NODE_H / 2
 
     band_box = None
@@ -202,16 +251,31 @@ def layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_row
         maxy = max(maxy, MARGIN + bh)
 
     if saved:
-        pos = _keep_saved(g, pos, saved, adj, row_y)
-        maxx = max(maxx, max(x for x, _ in pos.values()) + NODE_W / 2 + (32 if band_box else 0))
+        pos = _keep_saved(g, pos, saved, adj, row_y, widths)
+        maxx = max(maxx, max(x + widths.get(k, NODE_W) / 2 for k, (x, _) in pos.items()) + (32 if band_box else 0))
         maxy = max(maxy, max(y for _, y in pos.values()) + NODE_H / 2)
-    routes = _detour(_routes(g, pos), pos, g)
+    label_at: dict[tuple[int, int], float] = {}
+    if routing == "ortho":
+        # 直交の配線 (実験)。線の数だけ行の間を広げるので、座標・段の y・図の高さも受け取り直す
+        from d2v.diagram import ortho
+        pinned = {nid for nid, s in saved.items() if s.get("pinned")}
+        o = ortho.route(g, pos, [y for ys in row_y.values() for y in ys], pinned, NODE_W, NODE_H, widths)
+        pos, label_at = o.pos, o.label_at
+        grown = [[a, b] for a, b in sorted(o.ymap.items()) if abs(a - b) > 0.05]
+        row_y = {t: [o.ymap.get(round(y, 1), y) for y in ys] for t, ys in row_y.items()}
+        maxy = max(maxy, max((y for _, y in pos.values()), default=MARGIN) + NODE_H / 2)
+        if band_box:
+            band_box = (band_box[0], band_box[1], band_box[2], max(band_box[3], maxy - MARGIN + 16))
+            maxy = max(maxy, MARGIN + band_box[3])
+        routes = {**_detour(_routes(g, pos), pos, g), **o.routes}
+    else:
+        routes = _detour(_routes(g, pos), pos, g)
     short, lids = _ids(g, positions)
     ox = min(0.0, min((x for x, _ in pos.values()), default=0.0) - NODE_W / 2 - MARGIN - LABEL_W)
     out = Placement(pos=pos, routes=routes,
                     rows=[(t, ys[0], ys[-1]) for t, ys in row_y.items()],
                     band_box=band_box, width=maxx + MARGIN - ox, height=maxy + MARGIN, origin_x=ox,
-                    short_ids=short, link_ids=lids)
+                    short_ids=short, link_ids=lids, widths=widths, routing=routing, label_at=label_at)
     out.positions = {
         "version": 1,
         "nodes": {nid: {"x": round(x, 1), "y": round(y, 1),
@@ -219,11 +283,14 @@ def layout(g: SiteGraph, positions: dict[str, Any] | None = None, *, max_per_row
         "short-ids": short,
         "link-ids": {g.links[i].id: v for i, v in lids.items()},
     }
+    if grown:
+        out.positions["rows"] = grown          # 行の y: 広げる前 → 後
     return out
 
 
 def _keep_saved(g: SiteGraph, pos: dict[str, tuple[float, float]], saved: dict[str, Any],
-                adj: dict[str, set[str]], row_y: dict[str, list[float]] | None = None) -> dict[str, tuple[float, float]]:
+                adj: dict[str, set[str]], row_y: dict[str, list[float]] | None = None,
+                widths: dict[str, float] | None = None) -> dict[str, tuple[float, float]]:
     """保存した位置のある機器はその位置のまま (段が変わったときは y だけ新しい段)。
     新しい機器は、同じ段の空いている所のうち、相手の x に最も近い所に置く。"""
     out: dict[str, tuple[float, float]] = {}
@@ -238,11 +305,12 @@ def _keep_saved(g: SiteGraph, pos: dict[str, tuple[float, float]], saved: dict[s
         y = pos[nid][1]
         nb = [out[v][0] for v in adj.get(nid, ()) if v in out]
         want = sum(nb) / len(nb) if nb else pos[nid][0]
-        taken = [x for x, yy in out.values() if abs(yy - y) < NODE_H]
+        wd = widths or {}
+        taken = [(x, (wd.get(nid, NODE_W) + wd.get(o, NODE_W)) / 2 + GAP_X) for o, (x, yy) in out.items() if abs(yy - y) < NODE_H]
         best = None
         for k in range(0, 200):
             for cand in ((want + k * step / 4), (want - k * step / 4)):
-                if all(abs(cand - t) >= step - 0.5 for t in taken):
+                if all(abs(cand - t) >= need - 0.5 for t, need in taken):
                     best = cand
                     break
             if best is not None:

@@ -71,14 +71,18 @@ def views(model: dict, *, notation: dict, site: str | None = None, aggregate: bo
 def render(model: dict, *, notation: dict, site: str | None = None, overlay: dict | None = None,
            positions: dict | None = None, aggregate: bool = True, title: str | None = None,
            view: str = "site", zone: str | None = None, device: "str | list[str] | None" = None, layer: str | None = None,
-           building: str | None = None, floor: str | None = None, hops: int = 1, notes: dict | None = None) -> Diagram:
+           building: str | None = None, floor: str | None = None, hops: int = 1, notes: dict | None = None,
+           routing: str | None = None) -> Diagram:
     """拠点の図を描く。site を省くとモデルの機器すべて。view="zones" はゾーンの概要、view="zone" は 1 つのゾーン、
     view="device" は機器 device と直につながる相手 (段 3。端末はまとめない)。device に複数の機器、hops に 0 か 2 以上を
     渡すと、その機器たちから hops 本の線でたどれる相手まで (エディタのフォーカスプレビュー)。
     layer (l2・l3・routing) を付けると、同じ配置の上にそのレイヤーを重ねる (layers.py)。notes はレイヤーに呼び出し側が
     添える文字 ({"subnets": {サブネット: 文字}, "nodes": {機器: 文字}}。layers.annotate)。
     view="floors" はフロアの 2.5D (floors.py。位置は保存しない)、view="floor" は building・floor の 1 フロアの 2D。
-    view="wide" は広域の図 (段 1。拠点と回線。wide.py)。"""
+    view="wide" は広域の図 (段 1。拠点と回線。wide.py)。
+    routing は線の引き方: "straight" (斜めの直線。既定)・"ortho" (直交。実験。ortho.py)・"auto" (両方を描いて、直交が
+    膨らみすぎなければ直交。layout.layout)。省くと規約の layout.routing。auto の閾値は規約の layout.auto-max-height-ratio・
+    layout.auto-max-length-ratio。auto のとき、選んだ方式と根拠は metrics の routing・routing_auto に入る。"""
     if view == "concept":          # 構想 (段 0。concept.py)。拠点の型ごと
         svg, warn, cg = render_concept(model, notation, title=title or "")
         return Diagram(svg=svg, positions={}, metrics={"types": len(cg["types"]), "networks": len(cg["networks"]),
@@ -104,10 +108,19 @@ def render(model: dict, *, notation: dict, site: str | None = None, overlay: dic
         g = zone_overview(g)
     elif view == "zone":
         g = restrict(g, zone or NO_ZONE)
-    pl = layout(g, positions, max_per_row=int(((notation.get("layout") or {}).get("max-per-row")) or 0))
+    lay = notation.get("layout") or {}
+    want = str(routing or lay.get("routing") or "straight")
+    if want not in ("straight", "ortho", "auto"):
+        raise ValueError(f"routing は straight・ortho・auto のどれか: {want}")
+    auto = {k: float(lay[f"auto-max-{k2}-ratio"]) for k, k2 in (("auto_max_height", "height"), ("auto_max_length", "length"))
+            if lay.get(f"auto-max-{k2}-ratio")}
+    pl = layout(g, positions, max_per_row=int(lay.get("max-per-row") or 0), routing=want, **auto)
     info = annotate(model, g, layer, notes) if layer else None
     svg = render_svg(g, pl, notation, overlay=overlay, title=title if title is not None else (site or ""), layer=info)
-    return Diagram(svg=svg, positions=pl.positions, metrics=measure(g, pl), warnings=list(g.warnings),
+    metrics = measure(g, pl)
+    if want == "auto":
+        metrics.update(routing=pl.routing, routing_auto=pl.auto)
+    return Diagram(svg=svg, positions=pl.positions, metrics=metrics, warnings=list(g.warnings),
                    notation_version=str(notation.get("version", "")), graph=g, placement=pl, layer=info)
 
 

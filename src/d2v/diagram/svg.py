@@ -14,6 +14,7 @@ import re
 from html import escape
 from typing import Any
 
+from d2v.diagram.ports import CHIP_H, chip_width, common_prefix, short_if
 from d2v.diagram.layout import ICON_CY, NODE_H, NODE_W, Placement
 from d2v.diagram.semantics import Node, SiteGraph, natural_key
 
@@ -24,17 +25,6 @@ FONT = 11          # 8 pt を下回らない (規約の text.min-size-pt)
 
 def _e(s: Any) -> str:
     return escape(str(s), quote=True)
-
-
-_ABBR = [(r"^TwentyFiveGigE", "Twe"), (r"^HundredGigE", "Hu"), (r"^FortyGigabitEthernet", "Fo"),
-         (r"^TenGigabitEthernet", "Te"), (r"^GigabitEthernet", "Gi"), (r"^FastEthernet", "Fa"),
-         (r"^Ethernet", "Eth"), (r"^Port-channel", "Po"), (r"^Management", "Mgmt")]
-
-
-def short_if(name: str) -> str:
-    for pat, rep in _ABBR:
-        name = re.sub(pat, rep, name)
-    return name
 
 
 def _trim(s: str, n: int) -> str:
@@ -259,6 +249,7 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
                    f'<text class="tier" x="{x + 8:.1f}" y="{y + 16:.1f}">{_e(bname)}</text>')
 
     # 線
+    chips: dict[tuple[str, str], list[tuple[float, float, str]]] = {}     # (機器, 辺) → (x, y, インタフェース名)
     for i, lk in enumerate(g.links):
         pts = pl.routes.get(i)
         if not pts:
@@ -304,11 +295,16 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
             ly = my + 25 if kind == "lag" else my - 1      # 線の ID の上 (下は機器に近い側のインタフェース名と重なる)。LAG は上に ×N がある
             seg.append(f'<text class="ly" x="{mx + 8:.1f}" y="{ly:.1f}" fill="{lcol}">{_e(_trim(layer.links[i], 26))}</text>')
         # 両端のインタフェース名
-        for (x0, y0), (x1, y1), name in ((pts[0], pts[1], lk.a_if), (pts[-1], pts[-2], lk.b_if)):
-            if name:
+        halo = ' paint-order="stroke" stroke="#FFFFFF" stroke-width="3"' if pl.routing == "ortho" else ""   # 隣の線の上に重なっても読める
+        for end, ((x0, y0), (x1, y1), name) in enumerate(((pts[0], pts[1], lk.a_if), (pts[-1], pts[-2], lk.b_if))):
+            if name and pl.routing == "ortho" and abs(x1 - x0) < 0.5:
+                # 直交: 機器の上下の辺から出る線の名前は、辺に付くチップにまとめて後で描く (_port_chips)
+                chips.setdefault(((lk.a, lk.b)[end], "bottom" if y1 > y0 else "top"), []).append((x0, y0, name))
+            elif name:
                 L = max(1.0, ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5)
-                tx, ty = x0 + (x1 - x0) * 16 / L, y0 + (y1 - y0) * 16 / L
-                seg.append(f'<text class="if" x="{tx + 3:.1f}" y="{ty + 4:.1f}">{_e(short_if(name))}</text>')
+                at = pl.label_at.get((i, end), 16)
+                tx, ty = x0 + (x1 - x0) * at / L, y0 + (y1 - y0) * at / L
+                seg.append(f'<text class="if" x="{tx + 3:.1f}" y="{ty + 4:.1f}"{halo}>{_e(short_if(name))}</text>')
         seg.append("</g>")
         out.append("".join(seg))
 
@@ -383,7 +379,8 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
         frame = ""
         if stats:
             fm = marks.get(stats[0]) or {}
-            fx, fy, fw, fh = x - NODE_W / 2 + 6, y - NODE_H / 2 - 4, NODE_W - 12, NODE_H + 6 + over[nid]
+            nw = pl.widths.get(nid, NODE_W)         # 直交の配線では、ポートの多い機器は幅が広い
+            fx, fy, fw, fh = x - nw / 2 + 6, y - NODE_H / 2 - 4, nw - 12, NODE_H + 6 + over[nid]
             kind = fm.get("frame", "solid")
             fda = {"dashed": ' stroke-dasharray="6 3"', "dotted": ' stroke-dasharray="1.5 3"'}.get(kind, "")
             sw = 2.5 if kind == "solid-bold" else 1.2
@@ -404,6 +401,8 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
                       if layer is not None else "")
                    + "</g>")
 
+    out.extend(_port_chips(chips))        # 機器の枠・名前の上に描く
+
     legend, lh = _legend(notation, used, zcol, pl.width, layer=(layer.layer, lcol, off) if layer is not None else None)
     width = max(pl.width, 560)
     height = pl.height + grow + lh + 20
@@ -422,6 +421,41 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
     if title:
         head += f'<text x="{pl.origin_x + 12:.0f}" y="22" style="font-size:{FONT + 3}px;font-weight:bold">{_e(title)}</text>'
     return head + "".join(out) + f'<g transform="translate({pl.origin_x:.0f},{pl.height + grow + 10:.1f})">{legend}</g></svg>'
+
+
+def _port_chips(chips: dict[tuple[str, str], list[tuple[float, float, str]]]) -> list[str]:
+    """機器の辺ごとに、インタフェース名をチップにして並べる (直交の配線)。同じ頭は辺の左に 1 度だけ書き、チップには
+    残りだけを書く。隣と重なるチップは 2 段目に置く。"""
+    out: list[str] = []
+    for (nid, side), lst in sorted(chips.items()):
+        lst = sorted(lst)
+        names = [short_if(n) for _, _, n in lst]
+        pre = common_prefix(names)
+        sign = 1 if side == "bottom" else -1
+        right = [-1e9, -1e9]
+        first: tuple[float, float] | None = None
+        seg = [f'<g class="ports" data-host="{_e(nid)}" data-side="{side}">']
+        if len(lst) > 1:                    # 出口をつなぐ細い線 (どの機器のポートかが分かるように)
+            ry = lst[0][1]
+            seg.append(f'<path d="M{lst[0][0]:.1f},{ry:.1f} H{lst[-1][0]:.1f}" stroke="#999" stroke-width="1" fill="none"/>')
+        for (x, y, full), name in zip(lst, names):
+            text = name[len(pre):]
+            w = chip_width(text)
+            row = 0 if x - w / 2 >= right[0] + 2 else 1
+            right[row] = x + w / 2
+            top = y + sign * (5 + row * (CHIP_H + 1)) - (CHIP_H if sign < 0 else 0)
+            if first is None:
+                first = (x - w / 2, top)
+            seg.append(f'<g class="port"><title>{_e(full)}</title>'
+                       f'<rect x="{x - w / 2:.1f}" y="{top:.1f}" width="{w:.1f}" height="{CHIP_H:.0f}" rx="3" '
+                       f'fill="#FFFFFF" stroke="#777" stroke-width="0.8"/>'
+                       f'<text x="{x:.1f}" y="{top + CHIP_H - 3.5:.1f}" text-anchor="middle" fill="#222">{_e(text)}</text></g>')
+        if pre and first:
+            seg.append(f'<text x="{first[0] - 3:.1f}" y="{first[1] + CHIP_H - 3.5:.1f}" text-anchor="end" fill="#666" '
+                       f'paint-order="stroke" stroke="#FFFFFF" stroke-width="3">{_e(pre)}</text>')
+        seg.append("</g>")
+        out.append("".join(seg))
+    return out
 
 
 def _node_labels(pl: Placement, nid: str, n: Any, name_max: int) -> tuple[str, str]:

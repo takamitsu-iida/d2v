@@ -46,7 +46,7 @@ def measure(g: SiteGraph, pl: Placement) -> dict[str, Any]:
     overlaps = 0
     for k, u in enumerate(ids):
         for v in ids[k + 1:]:
-            if abs(pos[u][0] - pos[v][0]) < NODE_W - 1 and abs(pos[u][1] - pos[v][1]) < NODE_H - 1:
+            if abs(pos[u][0] - pos[v][0]) < (pl.widths.get(u, NODE_W) + pl.widths.get(v, NODE_W)) / 2 - 1 and abs(pos[u][1] - pos[v][1]) < NODE_H - 1:
                 overlaps += 1
     # 線が両端以外の機器の箱の上を通るもの (段を飛ばす線で起きる)
     hits = 0
@@ -59,7 +59,7 @@ def measure(g: SiteGraph, pl: Placement) -> dict[str, Any]:
             for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
                 for t in (k / 20 for k in range(0, 21)):
                     px, py = x1 + (x2 - x1) * t, y1 + (y2 - y1) * t
-                    if abs(px - x) < NODE_W / 2 - 30 and abs(py - y) < NODE_H / 2 - 8:
+                    if abs(px - x) < pl.widths.get(nid, NODE_W) / 2 - 30 and abs(py - y) < NODE_H / 2 - 8:
                         hit = True
                         break
                 if hit:
