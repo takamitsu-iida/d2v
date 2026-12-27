@@ -34,30 +34,16 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "llama3.1:70b"
 
-    # 生成トークン上限
-    # 大規模トポロジ（数十ノード・百本超の接続）でも DOT 出力が途中で
-    # 途切れないよう十分大きな値を確保する。モデルの上限を超えるとエラーに
-    # なるため、利用モデルに合わせて .env で調整可能。
+    # 生成トークン上限（v2d の抽出・diff の要約・検証の説明で使う）。
+    # モデルの上限を超えるとエラーになるため、利用モデルに合わせて .env で調整可能。
     llm_max_tokens: int = 8192
 
     # エージェント設定
     max_retries: int = 5
 
-    # 分割詳細図で、1 つの外部ゾーンからの境界スタブがこの数を超えたら
-    # ゾーン単位で 1 ノードに集約する（詳細図が横に伸びすぎるのを防ぐ）。
-    boundary_agg_threshold: int = 3
-
-    # 図の目標縦横比（幅/高さ）。横長すぎる図は rankdir=LR で縦積みにして
-    # この比に近づける。3:4（縦3・横4）なら 4/3≈1.333。0 以下で無効化。
-    diagram_aspect_ratio: float = 4 / 3
-
-    # 縦横比調整の許容倍率。幅/高さが目標比の この倍数 以内なら十分見やすいと
-    # みなして rankdir を切り替えない（過剰な組み替えを防ぐ）。
-    diagram_aspect_tolerance: float = 2.0
-
-    # PNG ラスタ出力の解像度（DPI）。既定の 96 相当より高くすることでアイコン・
-    # 文字のジャギーを抑え、拡大しても粗くならないようにする。SVG には影響しない。
-    diagram_dpi: int = 150
+    # 構成図 (d2v.diagram) の表記の規約 notation.yaml のパス。CLI の --notation や
+    # Web API の notation が無いときに使う。d2v は色・形・線をコードに持たない。
+    d2v_notation_path: str = ""
 
     # v2d（画像→トポロジ）: vision LLM へ渡す画像の最大辺ピクセル。
     # これを超える画像は縦横比を保って縮小する（トークン量と精度のバランス）。

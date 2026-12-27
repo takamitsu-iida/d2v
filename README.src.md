@@ -3,9 +3,13 @@
 本ドキュメントは `d2v`（Diagram to Vision）のソースコード構成と各モジュールの役割・内部設計を解説します。
 プロダクトとしての使い方は [README.md](README.md) を参照してください。
 
+> **注意**: LLM に DOT を書かせる経路と Graphviz への依存は取り除きました（`partitioner`・`pipeline`・`generator`・
+> `evaluator`・`renderer`・`visualizer`・`detgen`・`icons` は無くなっています）。この文書の「全体アーキテクチャ」
+> 「ディレクトリ構成」「データフロー」「拡張ポイント」には、取り除く前の説明が残っています。
+
 本プロジェクトは 3 つの機能軸で構成されます。
 
-- **d2v（順方向）**: YAML トポロジ → LLM で DOT 生成 → 評価 → 改善ループ → 画像化。
+- **d2v（順方向）**: YAML トポロジ → 決定論のレイアウト（`d2v.diagram`）→ SVG。LLM と Graphviz は使わない。
 - **v2d（逆方向）**: 構成図の画像 → vision LLM で構造抽出 → iida-network-model YAML 化。
 - **Web GUI**: 上記 2 つをブラウザから実行し、進捗を SSE でリアルタイム表示。CLI は後方互換のまま維持。
 
@@ -129,78 +133,11 @@ iida-network-model 形式の YAML を読み込み、LLM プロンプト用の構
 - `build_text()`: ノード一覧・物理接続一覧・L3 サブネット一覧を含む構造化テキストを生成。**見出しに台数・本数を埋め込む**（例: `## ノード一覧（7 台）`）ことで、後段の generator / evaluator が正規表現で期待数を抽出できるようにしている。
 - `parse()`: `load_model()` + `build_text()` の便宜ラッパー。
 
-### `partitioner.py` — サブグラフ生成（分割 / focus / zone）
+### `diagram/` — 決定論の構成図
 
-大規模トポロジを扱いやすくするため、図を複数の観点でサブグラフへ切り出します。いずれも
-LLM 用テキストを表す `SubDiagram` を返し、後段の `pipeline` は 1 枚として扱います。
-
-- `SubDiagram` (dataclass): 生成対象の 1 枚を表す。`key`（ファイル名用識別子）/ `title` / `text`（LLM 用テキスト）。
-- `should_split()`: 自動分割条件（`node_count > threshold` かつ `has_zones`）を判定。
-- `plan()`: **俯瞰図 + ゾーン詳細図**への自動分割計画を返す（分割不要なら `None`）。先頭が俯瞰図（`key="overview"`）、以降が各ゾーン詳細図。
-  - `_overview_text()`: ゾーンを 1 まとまりに集約し、ゾーン間リンクを本数付きで示す俯瞰図テキスト。
-  - `_detail_text()`: 1 ゾーンの詳細図。他ゾーンへ跨る接続は「境界スタブ（外部参照ノード）」として含め自己完結させる。関連 L3 サブネットは `_subnets_for()` で自動抽出。
-- `focus_plan()`: **注目ノード集中図**。1 台以上の `device-id` を起点に、物理接続を `hops` ホップ辿って到達できるノードだけを抽出（`_build_adjacency()` / `hop_distances()` で BFS）。範囲外へ続く境界ノードには「この先に N 台（省略）」と注記。
-- `zone_plan()`: **ゾーン限定図**。指定ゾーンのノードだけを描画対象にし、対象外へ跨る接続は境界スタブとして表示。
-- `available_zones()`: トポロジに存在するゾーン名の一覧（バリデーション用）。
-
-分割・限定により 1 枚あたりのノード数・トークン量を減らし、可読性向上と LLM のレート制限（TPM）緩和の両方に寄与します。
-
-### `pipeline.py` — 生成→評価→改善ループ
-
-パイプラインの中核。1 枚の図について、生成→評価→改善のループを制御します。
-
-- `IterationRecord` (dataclass): 1 イテレーションの記録（DOT・画像パス・評価結果・ベストフラグ）。
-- `PipelineResult` (dataclass): 実行全体の結果（ベスト DOT・評価結果・画像・全記録）。
-- `run()`: メイン API。1 イテレーションのフローは以下。
-  1. `generator.generate()` で DOT 生成（初回はヒントなし、2 回目以降は前回の改善点を渡す）。
-  2. `renderer.render()` でレンダリング。`RenderError`（DOT 構文エラー等）は停止せず、エラー内容を次イテレーションの改善ヒントに変換して継続。
-  3. `evaluator.evaluate()` で評価。
-  4. ベストスコアを更新（下がった場合は直前のベストを保持）。
-  5. 終了判定: `passed`（閾値到達）、ベスト非更新が `patience` 回連続（早期終了）、または `max_iterations` 到達。
-  - **`progress_callback` 引数**（既定 `None`）: 各ステップで `progress.ProgressEvent` を追加的に
-    emit する。`None` なら従来どおり `rich` のコンソール表示のみ。Web GUI ではこのコールバック経由で
-    SSE に進捗を流す（CLI 表示は維持したまま非破壊で追加）。
-- `_improve()`: `prompts/diagram-improver.md` を用い、改善点を LLM に渡して修正済み DOT を得る（`generator._extract_dot()` を再利用）。
-- `_print_summary()`: イテレーション結果を `rich` のテーブルで表示。
-- 全イテレーションでレンダリングに失敗した場合は、有効な図を生成できなかった旨を表示して終了。
-
-### `generator.py` — DOT コード生成
-
-構造化トポロジテキストを LLM に渡し、Graphviz DOT コードを生成します。
-
-- `generate()`: `prompts/diagram-system.md` をシステムプロンプトとして DOT を生成。改善ヒントがあればユーザーメッセージに追記。
-- `_completeness_directive()`: 入力テキストからノード数・エッジ数を抽出し、「ちょうど N 個/N 本を定義せよ、省略禁止」という**厳守ディレクティブ**を付与。要約・省略を防ぐ。
-- `_extract_dot()`: LLM 応答から DOT を抽出。優先順位は `` ```dot `` ブロック → `digraph` を含むブロック → 汎用コードフェンス → テキスト全体（フォールバック）。
-- `_looks_truncated()`: `{` と `}` の数を比較し、DOT が途中で切れているか簡易判定。
-- `_continue_generation()`: トークン上限で途切れた場合の救済策。部分コードを提示し「続きのみ」を生成させて連結（最大 `max_rounds` 回）。
-
-### `evaluator.py` — 品質評価
-
-生成した DOT コードを **2 段階（ルールベース + LLM）** で評価します。
-
-- `RuleCheckResult` (Pydantic モデル): ルール検証結果（ノード数・エッジ数の充足、`taillabel` / `headlabel` / `subgraph cluster` / IP ラベルの有無）。
-- `EvaluationResult` (Pydantic モデル): 評価結果（`iteration` / `score` / `passed` / `issues` / `rule_checks`）。
-- `_run_rule_checks()`: 正規表現で DOT を構造チェック。期待ノード数・エッジ数の 80%（`threshold_ratio`）以上を充足しているかを判定。クォート付きノード名（例 `"inet-rtr-01"`）も数えられるよう配慮。
-- `evaluate()`: メイン API。
-  1. ルールベース検証を実行。
-  2. `prompts/diagram-evaluator.md` で LLM 評価し、JSON から `score`（1〜10）と `issues` を抽出。
-  3. ルール違反を `issues` に追記し、スコアに上限ペナルティを適用（ノード/エッジ不足なら最大 5 点、cluster 欠如なら最大 7 点）。
-  4. 結果を `eval_iterNN.json` として保存。
-- `_parse_llm_json()`: LLM 応答からコードブロック内 JSON を優先的に抽出し、パース失敗時は安全なデフォルト（score=5）を返す。
-
-### `renderer.py` — 画像レンダリング
-
-Graphviz DOT コードを PNG / SVG にレンダリングします。
-
-- `RenderError` (例外): DOT 構文エラーなど、LLM の再生成で回復しうる失敗を表す。保存済み `.dot` パスを保持。
-- `apply_zone_opacity()`: DOT 内の `bgcolor="#RRGGBB"` にアルファ値を付与し、ゾーン（cluster）背景を淡くする。Graphviz の `#RRGGBBAA` 形式を利用。`opacity >= 1.0` なら変換不要。
-- `render()`: `.dot` ソースを保存してから `graphviz.Source().render()` で画像化。Graphviz 未インストール（`ExecutableNotFound`）は回復不能として即終了、その他の例外は `RenderError` として送出しループでの回復を可能にする。
-
-### `visualizer.py` — スコア推移グラフ
-
-`matplotlib` でイテレーション毎のスコア推移を折れ線グラフとして描画します。
-
-- `plot_score_history()`: スコア推移・合格ライン（点線）・ベストスコアのマーカーを描画し `score_history.png` として保存。ヘッドレス環境対応のため `Agg` バックエンドを使用。`matplotlib` 未インストール時は警告してスキップ。
+構成図を描く本体。`semantics.py`（意味付け）→ `layout.py`（配置。直線・直交・auto）→ `svg.py`（描画）→
+`metrics.py`（物差し）。直交の配線は `ortho.py`、ポートのチップは `ports.py`。依存は PyYAML だけ。
+詳しくは [README.md の diagram のセクション](README.md#diagram--決定論の構成図表記の規約に従うllmgraphviz-なし)。
 
 ### `llm/` — LLM プロバイダー抽象化
 

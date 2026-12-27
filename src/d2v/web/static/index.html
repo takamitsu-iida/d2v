@@ -61,35 +61,28 @@
 
             <fieldset>
               <legend>パラメータ</legend>
-              <div class="grid2">
-                <label>フォーマット
-                  <select id="p-format"><option value="png">png</option><option value="svg">svg</option></select>
-                </label>
-                <label>最大イテレーション
-                  <input type="number" id="p-max-iter" min="1" max="20" value="3" />
-                </label>
-                <label>合格閾値 (1-10)
-                  <input type="number" id="p-threshold" min="1" max="10" value="8" />
-                </label>
-                <label>patience
-                  <input type="number" id="p-patience" min="1" max="20" value="1" />
-                </label>
-              </div>
+              <label>表記の規約 notation.yaml のパス（空ならサーバーの設定 D2V_NOTATION_PATH）
+                <input type="text" id="p-notation" placeholder="/path/to/notation.yaml" />
+              </label>
+              <label>線の引き方
+                <select id="p-routing">
+                  <option value="">規約のまま</option>
+                  <option value="straight">straight（直線）</option>
+                  <option value="ortho">ortho（直交）</option>
+                  <option value="auto">auto（膨らみすぎなければ直交）</option>
+                </select>
+              </label>
 
               <label>モード
                 <select id="p-mode">
                   <option value="auto">auto（自動判別）</option>
                   <option value="single">single（1 枚固定）</option>
-                  <option value="split">split（分割）</option>
                   <option value="focus">focus（注目ノード）</option>
                   <option value="zone">zone（ゾーン限定）</option>
                 </select>
               </label>
 
-              <div class="mode-opt" data-mode="split auto">
-                <label>分割しきい値
-                  <input type="number" id="p-split-threshold" min="1" value="40" />
-                </label>
+              <div class="mode-opt" data-mode="auto">
                 <label class="checkbox"><input type="checkbox" id="p-no-split" /> 分割しない (--no-split)</label>
               </div>
 
@@ -108,12 +101,10 @@
                 </label>
               </div>
 
-              <label>ゾーン背景の不透明度: <span id="opacity-val">0.4</span>
-                <input type="range" id="p-zone-opacity" min="0" max="1" step="0.05" value="0.4" />
-              </label>
+              <label class="checkbox"><input type="checkbox" id="p-no-aggregate" /> 端末を ×N にまとめない</label>
             </fieldset>
 
-            <button type="submit" id="run-btn" class="primary">▶ 生成する</button>
+            <button type="submit" id="run-btn" class="primary">▶ 描く</button>
             <button type="button" class="link-btn" id="share-btn">現在の設定を URL にコピー</button>
           </form>
         </div>
@@ -127,7 +118,6 @@
 
           <div id="progress-wrap" hidden>
             <h3>進捗 <span id="progress-state" class="badge"></span></h3>
-            <div class="spark" id="sparkline"></div>
             <pre id="progress-log" class="log"></pre>
           </div>
 
@@ -146,16 +136,14 @@
               </div>
               <div class="detail-tabs">
                 <button class="dtab active" data-d="image">画像</button>
-                <button class="dtab" data-d="dot">DOT</button>
-                <button class="dtab" data-d="eval">評価</button>
+                <button class="dtab" data-d="eval">物差し</button>
               </div>
-              <pre id="detail-dot" class="code" hidden></pre>
               <div id="detail-eval" hidden></div>
               <div class="downloads" id="downloads"></div>
             </div>
           </div>
 
-          <p class="placeholder" id="d2v-idle">左のフォームで入力とパラメータを指定し、「生成する」を押してください。</p>
+          <p class="placeholder" id="d2v-idle">左のフォームで入力とパラメータを指定し、「描く」を押してください。</p>
         </div>
       </div>
     </section>
@@ -179,9 +167,9 @@
 
             <fieldset>
               <legend>オプション</legend>
-              <label class="checkbox"><input type="checkbox" id="v2d-rerender" /> d2v で再描画（往復・LLM 使用）</label>
-              <label>再描画フォーマット
-                <select id="v2d-format"><option value="png">png</option><option value="svg">svg</option></select>
+              <label class="checkbox"><input type="checkbox" id="v2d-rerender" /> 構成図に描き直す（往復。描き直しに LLM は使わない）</label>
+              <label>描き直しに使う表記の規約のパス（空ならサーバーの設定）
+                <input type="text" id="v2d-notation" placeholder="/path/to/notation.yaml" />
               </label>
               <label>正解 YAML（任意・精度計測用）
                 <textarea id="v2d-truth" rows="6" placeholder="正解の iida-network-model YAML を貼り付け（省略可）"></textarea>
@@ -307,8 +295,8 @@
             <fieldset>
               <legend>オプション</legend>
               <label class="checkbox"><input type="checkbox" id="diff-summarize" /> LLM で自然言語要約（--summarize）</label>
-              <label class="row"><span>差分図フォーマット</span>
-                <select id="diff-format"><option value="png">png</option><option value="svg">svg</option></select>
+              <label>差分図に使う表記の規約のパス（空ならサーバーの設定）
+                <input type="text" id="diff-notation" placeholder="/path/to/notation.yaml" />
               </label>
             </fieldset>
             <button type="submit" id="diff-run-btn" class="primary">▶ 差分を比較</button>

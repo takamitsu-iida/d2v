@@ -102,9 +102,8 @@ class Job:
                     {
                         "key": o.key,
                         "title": o.title,
-                        "score": o.score,
-                        "passed": o.passed,
-                        "iterations": o.result.total_iterations,
+                        "metrics": o.metrics,
+                        "warnings": o.warnings,
                         # 画像はジョブ出力ディレクトリからの相対パス（配信用）
                         "image": _relpath(o.final_image, self.output_dir),
                     }
@@ -121,7 +120,6 @@ class Job:
                     "low_confidence_nodes": r.low_confidence_nodes,
                     "metrics": r.metrics,
                     "has_rerender": r.rerender_image is not None,
-                    "rerender_score": r.rerender_score,
                 }
         return data
 
@@ -143,7 +141,6 @@ class Job:
                 outs = self.result.outputs
                 s["mode"] = self.result.mode
                 s["diagram_count"] = len(outs)
-                s["best_score"] = max((o.score for o in outs), default=None)
             elif self.kind == "v2d":
                 s["node_count"] = self.result.node_count
                 s["edge_count"] = self.result.edge_count
@@ -222,7 +219,7 @@ class JobRegistry:
 
         Args:
             input_text: 入力トポロジ YAML の本文。ジョブ専用ディレクトリへ保存する。
-            options: D2VParams のフィールド（fmt / max_iter / threshold / ...）。
+            options: D2VParams のフィールド（notation / routing / focus / zone / ...）。
             request_meta: 元リクエスト情報（状態表示用）。
         """
         self._ensure_capacity()
@@ -249,15 +246,12 @@ class JobRegistry:
             job.state = JobState.FAILED
             job.add_event(ProgressEvent(stage="error", message=str(e)))
         except D2VError as e:
-            # LLM 認証エラー・プロンプト欠如・レンダリング失敗など
+            # 入力の読み込みエラーなど
             job.error = str(e)
             job.state = JobState.FAILED
             job.add_event(ProgressEvent(stage="error", message=str(e)))
         except SystemExit:
-            msg = (
-                "処理が中断されました（LLM 認証エラーやレンダリング失敗の可能性）。"
-                "サーバーログと .env の設定を確認してください。"
-            )
+            msg = "処理が中断されました。サーバーログを確認してください。"
             job.error = msg
             job.state = JobState.FAILED
             job.add_event(ProgressEvent(stage="error", message=msg))
@@ -276,7 +270,7 @@ class JobRegistry:
         image_filename: str,
         truth_text: str | None = None,
         rerender: bool = False,
-        fmt: str = "png",
+        notation: str | None = None,
         request_meta: dict,
     ) -> Job:
         """v2d ジョブ（画像 → YAML）を作成し、バックグラウンド実行を開始する。"""
@@ -290,7 +284,7 @@ class JobRegistry:
             truth_path = job.output_dir / "truth.yaml"
             truth_path.write_text(truth_text, encoding="utf-8")
         self._executor.submit(
-            self._run_v2d, job, image_path, truth_path, rerender, fmt
+            self._run_v2d, job, image_path, truth_path, rerender, notation
         )
         return job
 
@@ -300,12 +294,12 @@ class JobRegistry:
         image_path: Path,
         truth_path: Path | None,
         rerender: bool,
-        fmt: str,
+        notation: str | None,
     ) -> None:
         job.state = JobState.RUNNING
         try:
             result = service.run_v2d_job(
-                image_path, job.output_dir, truth_path, rerender, fmt,
+                image_path, job.output_dir, truth_path, rerender, notation,
                 progress=job.add_event,
             )
             job.result = result

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from rich.console import Console
 
@@ -9,16 +11,20 @@ from d2v.diff import (
     AttrChange,
     NodeChange,
     TopologyDiff,
-    build_diff_dot,
-    build_impact_dot,
     compare,
+    diff_union,
     impact,
+    impact_overlay,
     render_diff,
     render_diff_diagram,
     render_impact,
+    render_impact_diagram,
     summarize,
 )
+from d2v.diagram import load_notation
 from d2v.parser import TopologyModel
+
+NOTATION = load_notation(Path(__file__).resolve().parent / "fixtures" / "notation.yaml")
 
 
 def _model(devices=None, connections=None, subnets=None) -> TopologyModel:
@@ -158,11 +164,11 @@ def test_topology_diff_is_empty_default():
 
 
 # ---------------------------------------------------------------------------
-# Phase 1: 差分図（DOT 生成・レンダリング）
+# Phase 1: 差分図（和集合のモデルと、d2v.diagram での描画）
 # ---------------------------------------------------------------------------
 
 
-def test_build_diff_dot_colors_and_structure():
+def test_diff_union_and_overlay():
     before = _model(
         [_dev("r1", zone="core", device_type="router"),
          _dev("r2", zone="core", device_type="switch")],
@@ -174,49 +180,54 @@ def test_build_diff_dot_colors_and_structure():
         [_conn("c2", ("r1", "g0"), ("r3", "g0"))],
     )
     diff = compare(before, after)
-    dot = build_diff_dot(before, after, diff)
-
-    assert dot.startswith("digraph diff {")
-    assert dot.rstrip().endswith("}")
-    # 追加ノード r3（緑）・削除ノード r2（赤）・変更ノード r1（橙）
-    assert '"r3"' in dot and "#137333" in dot   # added color
-    assert '"r2"' in dot and "#C5221F" in dot   # removed color
-    assert '"r1"' in dot and "#E37400" in dot   # changed color
-    # 変更ノードは変更フィールドをラベルに含む
-    assert "変更: zone" in dot
-    # cluster 化されている
-    assert "subgraph cluster_z" in dot
-    # 凡例
-    assert "cluster_legend" in dot
-    # ノードアイコン（絵文字ではなくデバイス種別アイコン画像を参照）
-    assert "router.png" in dot and "switch.png" in dot
-    assert "🌐" not in dot and "🔀" not in dot
+    raw, overlay = diff_union(before, after, diff)
+    phys = raw["network-model"]["physical-layer"]
+    # 和集合: 変更後に、外した機器 r2 と外した線 c1 を足す。もとのモデルは変えない
+    assert [d["device-id"] for d in phys["device"]] == ["r1", "r3", "r2"]
+    assert [c["connection-id"] for c in phys["physical-connection"]] == ["c2", "c1"]
+    assert len(after.devices) == 2 and len(after.connections) == 1
+    assert overlay["r3"]["status"] == ["added"] and overlay["r2"]["status"] == ["removed"]
+    assert overlay["r1"]["status"] == ["changed"] and "zone: core → edge" in overlay["r1"]["note"]
+    assert overlay["@links"] == {"c2": "added", "c1": "removed"}
 
 
-def test_build_diff_dot_empty_diff_has_only_unchanged():
+def test_diff_union_empty_diff_has_no_overlay():
     m = _model([_dev("r1", device_type="router")], [])
-    dot = build_diff_dot(m, m, compare(m, m))
-    # r1 ノードは変更なしの色（淡灰）で描画される
-    r1_line = next(ln for ln in dot.splitlines() if ln.strip().startswith('"r1"'))
-    assert "#F1F3F4" in r1_line
-    assert "#137333" not in r1_line  # 追加色ではない
+    raw, overlay = diff_union(m, m, compare(m, m))
+    assert overlay == {} and len(raw["network-model"]["physical-layer"]["device"]) == 1
 
 
-def test_render_diff_diagram_writes_file(tmp_path):
-    pytest.importorskip("graphviz")
-    from d2v.errors import GraphvizNotFoundError
+def test_diff_union_same_connection_id_on_another_link():
+    before = _model([_dev("r1"), _dev("r2"), _dev("r3")], [_conn("c1", ("r1", "g0"), ("r2", "g0"))])
+    after = _model([_dev("r1"), _dev("r2"), _dev("r3")], [_conn("c1", ("r1", "g0"), ("r3", "g0"))])
+    raw, overlay = diff_union(before, after, compare(before, after))
+    assert overlay["@links"] == {"c1": "added", "c1 (削除)": "removed"}
 
+
+def test_render_diff_diagram_writes_svg(tmp_path):
     before = _model([_dev("r1", zone="core"), _dev("r2", zone="core")],
                     [_conn("c1", ("r1", "g0"), ("r2", "g0"))])
     after = _model([_dev("r1", zone="core"), _dev("r3", zone="core")],
                    [_conn("c2", ("r1", "g0"), ("r3", "g0"))])
     diff = compare(before, after)
-    try:
-        out = render_diff_diagram(before, after, diff, tmp_path, stem="d", fmt="png")
-    except GraphvizNotFoundError:
-        pytest.skip("Graphviz 未インストール")
-    assert out.exists()
-    assert (tmp_path / "d.dot").exists()  # DOT ソースも保存される
+    out = render_diff_diagram(before, after, diff, tmp_path, NOTATION, stem="d")
+    assert out == tmp_path / "d.svg"
+    svg = out.read_text(encoding="utf-8")
+    assert not (tmp_path / "d.dot").exists()                 # Graphviz の DOT は作らない
+    for did in ("r1", "r2", "r3"):
+        assert f'data-host="{did}"' in svg
+    status = NOTATION["palettes"]["status"]
+    marks = NOTATION["status-marks"]
+    # 足す線は規約の色、外す線は規約の色の破線。機器は規約の印
+    added = next(ln for ln in svg.split("<g ") if 'data-status="added"' in ln)
+    removed = next(ln for ln in svg.split("<g ") if 'data-status="removed"' in ln)
+    assert status["added"] in added and "stroke-dasharray" not in added
+    assert status["removed"] in removed and "stroke-dasharray" in removed
+    assert marks["added"]["badge"] in svg and marks["removed"]["badge"] in svg
+    # 決定論: 同じ入力なら同じ図。直交の配線でも描ける
+    assert render_diff_diagram(before, after, diff, tmp_path, NOTATION, stem="d2").read_text(encoding="utf-8") == svg
+    assert 'data-status="removed"' in render_diff_diagram(
+        before, after, diff, tmp_path, NOTATION, stem="o", routing="ortho").read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -347,16 +358,17 @@ def test_render_impact_text():
     assert "到達不能" in out and "n1" in out
 
 
-def test_build_impact_dot_highlights():
+def test_impact_overlay_and_diagram(tmp_path):
     m = _line(4)
     report = impact(m, removed_devices=["n2"])
-    dot = build_impact_dot(m, report)
-    assert dot.startswith("digraph impact {")
-    # 除去ノード n2 は (削除) マーク付き
-    assert "(削除)" in dot
-    # 到達不能 n1 は赤系、到達可能 n3/n4 は緑系
-    assert "#FCE8E6" in dot  # unreachable fill
-    assert "#E6F4EA" in dot  # reachable fill
+    overlay = impact_overlay(m, report)
+    # 除いた n2 は removed、届かなくなる n1 は fail、n2 につながる線は removed
+    assert overlay["n2"]["status"] == ["removed"] and overlay["n1"]["status"] == ["fail"]
+    assert "n3" not in overlay and "n4" not in overlay
+    assert set(overlay["@links"].values()) == {"removed"} and len(overlay["@links"]) == 2
+    svg = render_impact_diagram(m, report, tmp_path, NOTATION).read_text(encoding="utf-8")
+    assert svg.count('data-status="removed"') == 2
+    assert NOTATION["status-marks"]["fail"]["badge"] in svg
 
 
 def test_impact_no_removal_all_reachable():

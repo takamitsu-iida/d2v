@@ -248,7 +248,9 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
         out.append(f'<rect class="band" x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}"/>'
                    f'<text class="tier" x="{x + 8:.1f}" y="{y + 16:.1f}">{_e(bname)}</text>')
 
-    # 線
+    # 線。overlay の "@links" は線の状態 ({connection-id: "added"|"removed"}。色は規約の palettes.status、外す線は破線)
+    link_status = {str(k): str(v) for k, v in (overlay.get("@links") or {}).items()}
+    status_pal = pal.get("status") or {}
     chips: dict[tuple[str, str], list[tuple[float, float, str]]] = {}     # (機器, 辺) → (x, y, インタフェース名)
     placer = None
     if pl.routing == "ortho":                 # 直交: 線の ID は、ほかの線・機器・文字に重ならない所に置く
@@ -267,10 +269,13 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
         color = spec.get("color") or neutral["line"]
         if layer is not None:
             color = lcol if i in layer.links else off
+        lstat = next((link_status[s] for s in [lk.id, *lk.source] if s in link_status), "")   # 変更の図: 足す線・外す線
+        if lstat in status_pal:
+            color = status_pal[lstat]
         pts = [(px, py + over[nid]) if over.get(nid) and nid in pl.pos and abs(py - (pl.pos[nid][1] + NODE_H / 2 - 2)) < 0.5
                else (px, py) for (px, py), nid in zip(pts, [lk.a] + [""] * (len(pts) - 2) + [lk.b])]   # 枠を広げた機器の下から出す
         d = f"M{pts[0][0]:.1f},{pts[0][1]:.1f} " + " ".join(f"L{x:.1f},{y:.1f}" for x, y in pts[1:])
-        pat = spec.get("pattern", "solid")
+        pat = "dashed" if lstat == "removed" else spec.get("pattern", "solid")
         dash = {"dashed": "6 4", "dotted": "1.5 3", "double-dashed": "8 5"}.get(pat, "")
         da = f' stroke-dasharray="{dash}"' if dash else ""
         lid = pl.link_ids.get(i, "")
@@ -279,7 +284,8 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
             tip += f" ({'LAG ' if kind == 'lag' else ''}×{lk.members}: {', '.join(lk.source[:12])}{' …' if len(lk.source) > 12 else ''})"
         if lk.mbps:
             tip += f" {_bw_text(lk.mbps)}"
-        seg = [f'<g class="link" data-link="{_e(lk.id)}" data-kind="{kind}"><title>{_e(tip)}</title>']
+        sattr = f' data-status="{_e(lstat)}"' if lstat else ""
+        seg = [f'<g class="link" data-link="{_e(lk.id)}" data-kind="{kind}"{sattr}><title>{_e(tip)}</title>']
         if pat.startswith("double"):
             seg.append(f'<path d="{d}" fill="none" stroke="{color}" stroke-width="{w + 4:.1f}"{da}/>'
                        f'<path d="{d}" fill="none" stroke="#FFFFFF" stroke-width="{max(1.5, w):.1f}"/>')

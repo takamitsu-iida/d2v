@@ -1,10 +1,7 @@
 """FastAPI アプリ定義。
 
-Phase 0 では最小構成として次を提供する:
-  - 静的 SPA（static/index.html）の配信
-  - ``GET /api/meta``: 利用可能な LLM プロバイダ・既定パラメータ・examples 一覧
-
-生成ジョブ・SSE 進捗・v2d は後続フェーズ（Phase 2 以降）で追加する。
+静的 SPA（static/index.html）と、構成図の生成ジョブ・SSE 進捗・v2d・検証・diff・設計書の API。
+構成図は決定論のレイアウト (d2v.diagram。LLM・Graphviz なし) で描き、出力は SVG。
 """
 
 from __future__ import annotations
@@ -12,11 +9,10 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from d2v import partitioner
 from d2v.config import settings
 from d2v.web import jobs
 from d2v.web.jobs import JobBusyError
@@ -48,13 +44,11 @@ def get_meta() -> dict:
     return {
         "llm_provider": settings.llm_provider,
         "examples": examples,
-        "defaults": {
-            "format": "png", "max_iter": 3, "threshold": 8, "patience": 1,
-            "split_threshold": partitioner.DEFAULT_SPLIT_THRESHOLD,
-            "no_split": False, "hops": 1, "zone_opacity": 0.4,
-        },
-        "formats": ["png", "svg"],
-        "modes": ["auto", "single", "split", "focus", "zone"],
+        "notation": settings.d2v_notation_path,
+        "defaults": {"no_split": False, "hops": 1, "routing": ""},
+        "formats": ["svg"],
+        "routings": ["straight", "ortho", "auto"],
+        "modes": ["auto", "single", "focus", "zone"],
     }
 
 
@@ -80,23 +74,20 @@ class D2VJobRequest(BaseModel):
     example: str | None = Field(None, description="source=example のときのサンプル名")
     yaml_text: str | None = Field(None, description="source=text のときの YAML 本文")
 
-    format: str = "png"
-    max_iter: int = Field(3, ge=1, le=20)
-    threshold: int = Field(8, ge=1, le=10)
-    patience: int = Field(1, ge=1, le=20)
+    notation: str | None = Field(None, description="表記の規約 notation.yaml のパス（省くと設定 D2V_NOTATION_PATH）")
+    routing: str | None = Field(None, description="線の引き方 straight / ortho / auto（省くと規約の layout.routing）")
+    site: str | None = None
     no_split: bool = False
-    split_threshold: int = Field(partitioner.DEFAULT_SPLIT_THRESHOLD, ge=1)
+    no_aggregate: bool = False
     focus: list[str] | None = None
     hops: int = Field(1, ge=0, le=5)
     zone: list[str] | None = None
-    zone_opacity: float = Field(0.4, ge=0.0, le=1.0)
 
     def to_options(self) -> dict:
         return {
-            "fmt": self.format, "max_iter": self.max_iter, "threshold": self.threshold,
-            "patience": self.patience, "no_split": self.no_split,
-            "split_threshold": self.split_threshold, "focus": self.focus,
-            "hops": self.hops, "zone": self.zone, "zone_opacity": self.zone_opacity,
+            "notation": Path(self.notation) if self.notation else None, "routing": self.routing or None,
+            "site": self.site or None, "no_split": self.no_split, "no_aggregate": self.no_aggregate,
+            "focus": self.focus, "hops": self.hops, "zone": self.zone,
         }
 
 
@@ -129,8 +120,8 @@ def _read_yaml_source(
 @app.post("/api/d2v/jobs")
 def create_d2v_job(req: D2VJobRequest) -> dict:
     """d2v ジョブを作成し、job_id を返す。"""
-    if req.format not in ("png", "svg"):
-        raise HTTPException(400, "format は png または svg を指定してください。")
+    if req.routing and req.routing not in ("straight", "ortho", "auto"):
+        raise HTTPException(400, "routing は straight / ortho / auto のどれかを指定してください。")
     try:
         job = jobs.registry.create_d2v_job(
             input_text=_resolve_input_text(req),
@@ -208,14 +199,12 @@ class DiffRequest(BaseModel):
     after: DiffSide
     summarize: bool = False
     image: bool = True
-    format: str = "png"
+    notation: str | None = Field(None, description="差分図に使う表記の規約 notation.yaml のパス")
 
 
 @app.post("/api/diff")
 def diff_topologies(req: DiffRequest) -> dict:
     """2 つのトポロジ YAML の構造差分を算出し、差分図（任意）を生成する。"""
-    if req.format not in ("png", "svg"):
-        raise HTTPException(400, "format は png または svg を指定してください。")
     before_model = _load_model_from_text(
         _read_yaml_source(req.before.source, req.before.example, req.before.yaml_text)
     )
@@ -223,7 +212,7 @@ def diff_topologies(req: DiffRequest) -> dict:
         _read_yaml_source(req.after.source, req.after.example, req.after.yaml_text)
     )
     return DiffHandler().handle(
-        before_model, after_model, req.summarize, req.image, req.format,
+        before_model, after_model, req.summarize, req.image, req.notation,
         store_image=jobs.registry.store_diff_image,
     )
 
@@ -372,7 +361,7 @@ def stream_job_events(job_id: str) -> StreamingResponse:
 
 
 # ---------------------------------------------------------------------------
-# 成果物配信（画像・DOT・評価 JSON）
+# 成果物配信（図の SVG・物差し）
 # ---------------------------------------------------------------------------
 
 
@@ -394,25 +383,18 @@ def _require_output(job_id: str, key: str | None):
 
 @app.get("/api/jobs/{job_id}/image")
 def get_job_image(job_id: str, key: str | None = None) -> FileResponse:
-    """指定した図のベスト画像を返す。"""
+    """指定した図 (SVG) を返す。"""
     output = _require_output(job_id, key)
     if not output.final_image.is_file():
         raise HTTPException(404, "画像ファイルが見つかりません。")
     return FileResponse(output.final_image)
 
 
-@app.get("/api/jobs/{job_id}/dot", response_class=PlainTextResponse)
-def get_job_dot(job_id: str, key: str | None = None) -> str:
-    """指定した図のベスト DOT ソースを返す。"""
+@app.get("/api/jobs/{job_id}/metrics")
+def get_job_metrics(job_id: str, key: str | None = None) -> JSONResponse:
+    """指定した図の物差し (線の交差・重なりなど) と注意を返す。"""
     output = _require_output(job_id, key)
-    return output.result.best_dot
-
-
-@app.get("/api/jobs/{job_id}/eval")
-def get_job_eval(job_id: str, key: str | None = None) -> dict:
-    """指定した図のベスト評価結果を返す。"""
-    output = _require_output(job_id, key)
-    return output.result.best_result.model_dump()
+    return JSONResponse({"metrics": output.metrics, "warnings": output.warnings})
 
 
 # ---------------------------------------------------------------------------
@@ -444,17 +426,15 @@ async def create_v2d_job(
     image: UploadFile = File(...),
     truth: str | None = Form(None),
     rerender: bool = Form(False),
-    format: str = Form("png"),
+    notation: str | None = Form(None),
 ) -> dict:
     """画像アップロードで v2d ジョブを作成し、job_id を返す。"""
-    if format not in ("png", "svg"):
-        raise HTTPException(400, "format は png または svg を指定してください。")
     data = await _read_image_upload(image)
-    meta = {"filename": image.filename, "has_truth": bool(truth and truth.strip()), "rerender": rerender, "format": format}
+    meta = {"filename": image.filename, "has_truth": bool(truth and truth.strip()), "rerender": rerender}
     try:
         job = jobs.registry.create_v2d_job(
             image_bytes=data, image_filename=image.filename or "input.png",
-            truth_text=truth, rerender=rerender, fmt=format, request_meta=meta,
+            truth_text=truth, rerender=rerender, notation=notation or None, request_meta=meta,
         )
     except JobBusyError as e:
         raise HTTPException(429, str(e))
@@ -499,7 +479,7 @@ def get_v2d_original(job_id: str) -> FileResponse:
 
 @app.get("/api/jobs/{job_id}/v2d/rerender")
 def get_v2d_rerender(job_id: str) -> FileResponse:
-    """d2v による再描画画像を返す。"""
+    """構成図で描き直した図 (SVG) を返す。"""
     result = _require_v2d(job_id)
     if result.rerender_image is None or not result.rerender_image.is_file():
         raise HTTPException(404, "再描画画像がありません。")

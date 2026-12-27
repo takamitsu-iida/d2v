@@ -2,7 +2,6 @@
 
 let META = null;
 let CURRENT_JOB = null;
-let SCORES = []; // sparkline 用のスコア履歴
 
 // ── 初期化 ────────────────────────────────────────────────────────
 function switchTab(target) {
@@ -72,11 +71,11 @@ async function loadMeta() {
         rsel.appendChild(opt);
       }
     }
-    // 既定値を反映
-    const d = META.defaults;
-    setVal("p-split-threshold", d.split_threshold);
-    setVal("p-zone-opacity", d.zone_opacity);
-    document.getElementById("opacity-val").textContent = d.zone_opacity;
+    // 表記の規約: サーバーの設定があれば入力欄のヒントにする
+    for (const id of ["p-notation", "v2d-notation", "diff-notation"]) {
+      const el = document.getElementById(id);
+      if (el && META.notation) el.placeholder = `${META.notation}（サーバーの設定）`;
+    }
   } catch (err) {
     badge.textContent = "provider: 取得失敗";
     console.error("メタ情報の取得に失敗しました:", err);
@@ -121,13 +120,6 @@ function initModeToggle() {
   apply();
 }
 
-function initOpacityLabel() {
-  const range = document.getElementById("p-zone-opacity");
-  range.addEventListener("input", () => {
-    document.getElementById("opacity-val").textContent = range.value;
-  });
-}
-
 // ── 入力 YAML の取得 ──────────────────────────────────────────────
 async function getInputPayload() {
   const src = document.querySelector('input[name="source"]:checked').value;
@@ -169,14 +161,11 @@ function buildRequest(inputPayload) {
   const mode = document.getElementById("p-mode").value;
   const req = {
     ...inputPayload,
-    format: document.getElementById("p-format").value,
-    max_iter: intVal("p-max-iter"),
-    threshold: intVal("p-threshold"),
-    patience: intVal("p-patience"),
-    split_threshold: intVal("p-split-threshold"),
+    notation: document.getElementById("p-notation").value.trim() || null,
+    routing: document.getElementById("p-routing").value || null,
     no_split: document.getElementById("p-no-split").checked,
+    no_aggregate: document.getElementById("p-no-aggregate").checked,
     hops: intVal("p-hops"),
-    zone_opacity: parseFloat(document.getElementById("p-zone-opacity").value),
     focus: null,
     zone: null,
   };
@@ -187,8 +176,6 @@ function buildRequest(inputPayload) {
     req.focus = splitList(document.getElementById("p-focus").value);
   } else if (mode === "zone") {
     req.zone = splitList(document.getElementById("p-zone").value);
-  } else if (mode === "split") {
-    req.no_split = false;
   }
   return req;
 }
@@ -229,12 +216,10 @@ async function submitJob(ev) {
 
 // ── 進捗（SSE） ───────────────────────────────────────────────────
 function resetResultUI() {
-  SCORES = [];
   document.getElementById("d2v-idle").hidden = true;
   document.getElementById("result-wrap").hidden = true;
   const log = document.getElementById("progress-log");
   log.textContent = "";
-  document.getElementById("sparkline").innerHTML = "";
   document.getElementById("progress-wrap").hidden = false;
   setState("running");
 }
@@ -258,10 +243,7 @@ function startProgress(jobId) {
     renderEvent(stage, data);
   };
   [
-    "topology", "plan", "diagram_start", "diagram_done",
-    "iteration_start", "generate", "render", "render_failed",
-    "evaluate", "score", "passed", "early_stop", "pipeline_done",
-    "job_done", "error",
+    "topology", "plan", "diagram_start", "diagram_done", "job_done", "error",
   ].forEach((stage) => es.addEventListener(stage, handle(stage)));
 
   es.addEventListener("end", (e) => {
@@ -292,35 +274,12 @@ function renderEvent(stage, data) {
     case "diagram_start":
       logLine(`\n▼ 図 ${(data.iteration ?? 0) + 1}/${data.total}: ${data.extra.title}`);
       break;
-    case "iteration_start":
-      logLine(`  ── Iteration ${(data.iteration ?? 0) + 1}/${data.total} ──`);
+    case "diagram_done": {
+      const m = data.extra.metrics || {};
+      logLine(`  完了: ${data.extra.title}  機器 ${m.nodes ?? "-"} / 線 ${m.links ?? "-"} / 交差 ${m.crossings ?? "-"}`);
+      for (const w of data.extra.warnings || []) logLine(`  注意: ${w}`);
       break;
-    case "generate":
-      logLine("    [1/3] DOT 生成中…");
-      break;
-    case "render":
-      logLine("    [2/3] レンダリング中…");
-      break;
-    case "render_failed":
-      logLine(`    ✗ レンダリング失敗: ${data.message}`);
-      break;
-    case "evaluate":
-      logLine("    [3/3] 評価中…");
-      break;
-    case "score":
-      SCORES.push(data.score);
-      drawSparkline();
-      logLine(`    スコア: ${data.score}/10  ${data.passed ? "✓" : ""}${data.is_best ? " ★BEST" : ""}`);
-      break;
-    case "passed":
-      logLine(`  ✓ ${data.message}`);
-      break;
-    case "early_stop":
-      logLine(`  → ${data.message}`);
-      break;
-    case "diagram_done":
-      logLine(`  完了: ${data.extra.title}  スコア ${data.score}/10`);
-      break;
+    }
     case "job_done":
       logLine("\n● ジョブ完了");
       break;
@@ -328,28 +287,6 @@ function renderEvent(stage, data) {
       logLine(`✗ ${data.message}`);
       break;
   }
-}
-
-function drawSparkline() {
-  const box = document.getElementById("sparkline");
-  if (SCORES.length === 0) { box.innerHTML = ""; return; }
-  const w = 200, h = 40, pad = 4;
-  const max = 10, min = 0;
-  const step = SCORES.length > 1 ? (w - 2 * pad) / (SCORES.length - 1) : 0;
-  const pts = SCORES.map((s, i) => {
-    const x = pad + i * step;
-    const y = h - pad - ((s - min) / (max - min)) * (h - 2 * pad);
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
-  }).join(" ");
-  box.innerHTML =
-    `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">` +
-    `<polyline points="${pts}" fill="none" stroke="#38bdf8" stroke-width="2" />` +
-    SCORES.map((s, i) => {
-      const x = pad + i * step;
-      const y = h - pad - ((s - min) / (max - min)) * (h - 2 * pad);
-      return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.5" fill="#38bdf8" />`;
-    }).join("") +
-    `</svg><span class="spark-label">スコア推移: ${SCORES.join(" → ")}</span>`;
 }
 
 // ── 結果表示 ──────────────────────────────────────────────────────
@@ -368,7 +305,7 @@ async function loadResults(jobId) {
   outputs.forEach((o, i) => {
     const b = document.createElement("button");
     b.className = "rtab" + (i === 0 ? " active" : "");
-    b.textContent = `${o.title}（${o.score}/10）`;
+    b.textContent = o.title;
     b.addEventListener("click", () => {
       tabsEl.querySelectorAll(".rtab").forEach((x) => x.classList.remove("active"));
       b.classList.add("active");
@@ -406,34 +343,25 @@ function showOutput(jobId, output) {
   const bust = Date.now();
   document.getElementById("result-image").src = `/api/jobs/${jobId}/image?key=${key}&t=${bust}`;
 
-  // DOT
-  fetch(`/api/jobs/${jobId}/dot?key=${key}`).then((r) => r.text()).then((t) => {
-    document.getElementById("detail-dot").textContent = t;
-  });
-  // 評価
-  fetch(`/api/jobs/${jobId}/eval?key=${key}`).then((r) => r.json()).then((ev) => {
-    renderEval(ev);
-  });
+  // 物差し (線の交差・重なりなど) と注意
+  renderEval(output);
   // ダウンロード
   const dl = document.getElementById("downloads");
   dl.innerHTML =
-    `<a href="/api/jobs/${jobId}/image?key=${key}" download>画像をダウンロード</a>` +
-    `<a href="/api/jobs/${jobId}/dot?key=${key}" download="${output.key}.dot">DOT をダウンロード</a>`;
+    `<a href="/api/jobs/${jobId}/image?key=${key}" download="${output.key}.svg">SVG をダウンロード</a>`;
 
   applyDetailMode();
 }
 
 function renderEval(ev) {
   const box = document.getElementById("detail-eval");
-  const issues = (ev.issues || []).map((i) => `<li>${escapeHtml(i)}</li>`).join("");
-  const rc = ev.rule_checks || {};
-  const checks = Object.entries(rc)
-    .map(([k, v]) => `<span class="chk ${v ? "ok" : "ng"}">${v ? "✓" : "✗"} ${k}</span>`)
-    .join(" ");
+  const rows = Object.entries(ev.metrics || {})
+    .map(([k, v]) => `<tr><th>${escapeHtml(k)}</th><td>${escapeHtml(typeof v === "object" ? JSON.stringify(v) : v)}</td></tr>`)
+    .join("");
+  const warns = (ev.warnings || []).map((w) => `<li>${escapeHtml(w)}</li>`).join("");
   box.innerHTML =
-    `<p><strong>スコア:</strong> ${ev.score}/10　<strong>合格:</strong> ${ev.passed ? "✓" : "✗"}</p>` +
-    `<div class="checks">${checks}</div>` +
-    (issues ? `<p><strong>指摘事項:</strong></p><ul>${issues}</ul>` : "<p>指摘事項なし</p>");
+    `<table class="metrics">${rows}</table>` +
+    (warns ? `<p><strong>注意:</strong></p><ul>${warns}</ul>` : "<p>注意なし</p>");
 }
 
 function initDetailTabs() {
@@ -448,7 +376,6 @@ function initDetailTabs() {
 
 function applyDetailMode() {
   document.querySelector(".img-view").hidden = DETAIL_MODE !== "image";
-  document.getElementById("detail-dot").hidden = DETAIL_MODE !== "dot";
   document.getElementById("detail-eval").hidden = DETAIL_MODE !== "eval";
 }
 
@@ -563,7 +490,8 @@ async function submitV2dJob(ev) {
     const fd = new FormData();
     fd.append("image", V2D_FILE);
     fd.append("rerender", document.getElementById("v2d-rerender").checked);
-    fd.append("format", document.getElementById("v2d-format").value);
+    const v2dNotation = document.getElementById("v2d-notation").value.trim();
+    if (v2dNotation) fd.append("notation", v2dNotation);
     const truth = document.getElementById("v2d-truth").value;
     if (truth.trim()) fd.append("truth", truth);
 
@@ -609,7 +537,7 @@ function startV2dProgress(jobId) {
     v2d_metrics_start: (d) => v2dLog("● " + d.message),
     v2d_metrics: () => v2dLog("● 精度計測完了"),
     v2d_rerender_start: (d) => v2dLog("● " + d.message),
-    v2d_rerender: (d) => v2dLog(`● 再描画完了（スコア ${d.score}/10）`),
+    v2d_rerender: (d) => v2dLog("● 描き直し完了"),
     job_done: () => v2dLog("● ジョブ完了"),
     error: (d) => v2dLog("✗ " + d.message),
   };
@@ -740,8 +668,8 @@ async function loadHistory() {
       const when = new Date(j.created_at).toLocaleTimeString();
       let detail = "";
       let thumb = "";
-      if (j.kind === "d2v" && j.best_score != null) {
-        detail = `${j.mode} · ${j.diagram_count}枚 · 最高 ${j.best_score}/10`;
+      if (j.kind === "d2v" && j.diagram_count != null) {
+        detail = `${j.mode} · ${j.diagram_count}枚`;
         thumb = `/api/jobs/${j.id}/image`;
       } else if (j.kind === "v2d" && j.node_count != null) {
         detail = `node ${j.node_count}/edge ${j.edge_count} · ${(j.confidence ?? 0).toFixed(2)}`;
@@ -781,14 +709,9 @@ function openHistoryJob(j) {
 
 // ── 設定を URL に反映（共有リンク） ───────────────────────────────
 const SHARE_KEYS = [
-  ["p-format", "format", "str"],
-  ["p-max-iter", "max_iter", "int"],
-  ["p-threshold", "threshold", "int"],
-  ["p-patience", "patience", "int"],
+  ["p-routing", "routing", "str"],
   ["p-mode", "mode", "str"],
-  ["p-split-threshold", "split_threshold", "int"],
   ["p-hops", "hops", "int"],
-  ["p-zone-opacity", "zone_opacity", "str"],
   ["p-focus", "focus", "str"],
   ["p-zone", "zone", "str"],
 ];
@@ -825,8 +748,6 @@ function applyQueryParams() {
   for (const [id, key] of SHARE_KEYS) setIf(id, key);
   if (q.get("no_split") === "1") document.getElementById("p-no-split").checked = true;
   document.getElementById("p-mode").dispatchEvent(new Event("change"));
-  document.getElementById("opacity-val").textContent =
-    document.getElementById("p-zone-opacity").value;
 }
 
 function flash(msg) {
@@ -1016,7 +937,7 @@ async function submitDiff(e) {
     before: _diffSide("before"),
     after: _diffSide("after"),
     summarize: document.getElementById("diff-summarize").checked,
-    format: document.getElementById("diff-format").value,
+    notation: document.getElementById("diff-notation").value.trim() || null,
     image: true,
   };
   btn.disabled = true;
@@ -1061,8 +982,9 @@ function renderDiff(data) {
   }
 
   const errBox = document.getElementById("diff-summary-error");
-  errBox.hidden = !data.summary_error;
-  if (data.summary_error) errBox.textContent = data.summary_error;
+  const errs = [data.summary_error, data.image_error].filter(Boolean);
+  errBox.hidden = errs.length === 0;
+  errBox.textContent = errs.join(" / ");
 
   const nl = document.getElementById("diff-nl-summary");
   if (d.summary) {
@@ -1196,7 +1118,6 @@ document.addEventListener("DOMContentLoaded", () => {
   initTabs();
   initSourceToggle();
   initModeToggle();
-  initOpacityLabel();
   initDetailTabs();
   initZoomControls();
   initV2d();

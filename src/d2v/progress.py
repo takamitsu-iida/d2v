@@ -1,6 +1,6 @@
 """進捗イベントの共通定義（CLI・Web GUI で共有する）。
 
-`pipeline.run()` や `web.service` はここで定義した ``ProgressEvent`` を
+`web.service` はここで定義した ``ProgressEvent`` を
 ``ProgressCallback`` 経由で emit する。CLI は rich 表示へ、Web GUI は SSE へ
 橋渡しする。UI 層に依存しないよう、このモジュールは標準ライブラリのみを使う。
 """
@@ -19,15 +19,13 @@ class ProgressEvent:
         stage: イベント種別。
             ジョブ全体（web.service が emit）:
               ``topology`` / ``plan`` / ``diagram_start`` / ``diagram_done`` / ``job_done``
-            パイプライン内（pipeline.run が emit）:
-              ``iteration_start`` / ``generate`` / ``render`` / ``render_failed`` /
-              ``evaluate`` / ``score`` / ``passed`` / ``early_stop`` / ``pipeline_done``
+            v2d ジョブ: ``v2d_extract`` / ``v2d_extracted`` / ``v2d_metrics`` / ``v2d_rerender`` など
         message: 人間可読なメッセージ（任意）。
         iteration: 対象イテレーション/図のインデックス（0 起点、任意）。
         total: 全体数（イテレーション数・図の枚数など、任意）。
-        score: 評価スコア（``score`` イベントなどで設定、任意）。
+        score: スコア（任意。構成図のジョブでは使わない）。
         passed: 合格判定（任意）。
-        is_best: ベスト更新か（``score`` イベントで設定、任意）。
+        is_best: ベスト更新か（任意。構成図のジョブでは使わない）。
         extra: 追加データ（key/title/text/image など、stage 依存）。
     """
 

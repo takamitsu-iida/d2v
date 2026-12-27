@@ -1,8 +1,10 @@
 #!/usr/bin/env -S uv run python3
-"""d2v: iida-network-model YAML → ネットワーク構成図（PNG / SVG）生成ツール。
+"""d2v: iida-network-model YAML → ネットワーク構成図（SVG）生成ツール。
+
+構成図は決定論のレイアウト (d2v.diagram) で描く。LLM と Graphviz は使わない。
 
 サブコマンド:
-  （なし）        d2v: YAML → 構成図（従来どおり `python main.py -i topology.yaml`）
+  （なし）        d2v: YAML → 構成図（`python main.py -i topology.yaml --notation notation.yaml`）
   v2d            vision-to-diagram: 構成図画像 → iida-network-model YAML
   validate       セマンティック検証（design lint）: 設計上の問題を検出
   diff           2 つのトポロジの意味的 diff ＋ 差分図
@@ -19,7 +21,6 @@ from rich.panel import Panel
 from rich.rule import Rule
 from rich.table import Table
 
-from d2v import partitioner, visualizer
 from d2v.errors import D2VError
 from d2v.progress import ProgressEvent
 from d2v.web import service
@@ -45,51 +46,38 @@ def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] == "report":
         run_report(sys.argv[2:])
         return
-    # ── [削除可能] 決定論的ジェネレータ（LLM 非依存）: src/d2v/detgen.py と
-    #    この 4 行を消せば丸ごと撤去できる ─────────────────────────
-    if len(sys.argv) > 1 and sys.argv[1] == "dot":
-        from d2v.detgen import run_cli
-        run_cli(sys.argv[2:])
-        return
-    # ──────────────────────────────────────────────────────────────
     run_d2v()
 
 def run_d2v() -> None:
     ap = argparse.ArgumentParser(
         prog="d2v",
-        description="iida-network-model YAML からネットワーク構成図を生成します。",
+        description="iida-network-model YAML からネットワーク構成図 (SVG) を描きます。LLM と Graphviz は使いません。",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""\
-使い方の例（examples/ に同梱のトポロジを利用）:
-  # 小規模トポロジ（7 ノード）を生成
-  python main.py -i examples/sample_topology_small.yaml
+使い方の例（examples/ に同梱のトポロジを利用。表記の規約は --notation か .env の D2V_NOTATION_PATH）:
+  # 小規模トポロジ（7 ノード）を描く
+  python main.py -i examples/sample_topology_small.yaml --notation notation.yaml
 
-  # 中規模トポロジ（23 ノード）、最大 5 回まで改善
-  python main.py -i examples/sample_topology_medium.yaml -n 5
+  # 直交の配線で描く（auto は直線と直交を両方描いて、膨らみすぎなければ直交）
+  python main.py -i examples/sample_topology_medium.yaml --routing ortho
 
-  # 大規模トポロジ（73 ノード）、zone 単位で俯瞰図＋詳細図に自動分割
+  # 大規模トポロジ（73 ノード）。規約の split.max-nodes を超えると、ゾーンの概要とゾーンごとの図に分ける
   python main.py -i examples/sample_topology_large.yaml
 
-  # 自動分割を無効化して 1 枚で生成
+  # 分割せず 1 枚で描く
   python main.py -i examples/sample_topology_large.yaml --no-split
 
-  # spine-01 を中心に 2 ホップ以内のノードだけを集中図として抽出
+  # spine-01 から 2 ホップ以内の機器だけを描く
   python main.py -i examples/sample_topology_large.yaml --focus spine-01 --hops 2
 
-  # spine-01 と spine-02 の 2 台を中心に 1 ホップ以内（和集合）を抽出
+  # spine-01 と spine-02 の周り（和集合）を描く
   python main.py -i examples/sample_topology_large.yaml --focus spine-01 spine-02
 
-  # 指定したノードだけ（相互接続のみ）を描画する
-  python main.py -i examples/sample_topology_large.yaml --focus spine-01 spine-02 --hops 0
-
-  # 指定したゾーンだけを描画対象にする（複数指定でまとめて 1 枚）
+  # 指定したゾーンの図だけを描く（ゾーンごとに 1 枚）
   python main.py -i examples/sample_topology_large.yaml --zone dc-core dc-fabric
 
-  # SVG で出力、合格スコア閾値を 9 点に設定
-  python main.py -i examples/sample_topology_small.yaml -f svg -t 9
-
-  # 画像からトポロジ YAML を生成（v2d サブコマンド）
-  python main.py v2d -i images/sample_topology_small_best.png
+  # 画像からトポロジ YAML を生成（v2d サブコマンド。LLM を使う）
+  python main.py v2d -i diagram.png
 """,
     )
     ap.add_argument(
@@ -107,49 +95,34 @@ def run_d2v() -> None:
         help="出力ディレクトリ（デフォルト: output）",
     )
     ap.add_argument(
-        "--format", "-f",
-        choices=["png", "svg"],
-        default="png",
-        help="出力フォーマット（デフォルト: png）",
+        "--notation",
+        type=Path,
+        default=None,
+        metavar="NOTATION_YAML",
+        help="表記の規約 notation.yaml（省くと .env の D2V_NOTATION_PATH）",
     )
     ap.add_argument(
-        "--max-iter", "-n",
-        type=int,
-        default=3,
-        metavar="N",
-        help="最大イテレーション数（デフォルト: 3）",
+        "--routing",
+        choices=list(service.ROUTINGS),
+        default=None,
+        help="線の引き方（省くと規約の layout.routing。無ければ straight）。auto は両方を描いて、直交が膨らみすぎなければ直交",
     )
     ap.add_argument(
-        "--threshold", "-t",
-        type=int,
-        default=8,
-        metavar="SCORE",
-        help="合格スコア閾値 1〜10（デフォルト: 8）",
-    )
-    ap.add_argument(
-        "--patience",
-        type=int,
-        default=1,
-        metavar="N",
-        help=(
-            "ベストスコアが N 回連続で更新されない場合に改善ループを早期終了する"
-            "（改善が頭打ちのときの無駄なイテレーションを省き高速化。デフォルト: 1）"
-        ),
-    )
-    ap.add_argument(
-        "--split-threshold",
-        type=int,
-        default=partitioner.DEFAULT_SPLIT_THRESHOLD,
-        metavar="N",
-        help=(
-            "ノード数がこの値を超え、かつ zone 情報がある場合に俯瞰図＋ゾーン詳細図へ"
-            f"自動分割する（デフォルト: {partitioner.DEFAULT_SPLIT_THRESHOLD}）"
-        ),
+        "--site",
+        type=str,
+        default=None,
+        metavar="SITE_ID",
+        help="拠点の ID（省くとモデルの機器すべて）",
     )
     ap.add_argument(
         "--no-split",
         action="store_true",
-        help="自動分割を無効化し、常に 1 枚の図として生成する",
+        help="規約の split.max-nodes を超えても分割せず、1 枚の図として描く",
+    )
+    ap.add_argument(
+        "--no-aggregate",
+        action="store_true",
+        help="端末を ×N にまとめない",
     )
     ap.add_argument(
         "--focus",
@@ -159,10 +132,10 @@ def run_d2v() -> None:
         metavar="DEVICE_ID",
         help=(
             "注目ノード（device-id）を指定すると、そのノードから --hops ホップ以内の"
-            "ノードだけを抜き出した集中図を 1 枚生成する（分割は行わない）。"
+            "ノードだけを抜き出した図を 1 枚描く（分割は行わない）。"
             "複数指定（例: --focus spine-01 spine-02）すると、いずれかのノードから"
-            "到達できる範囲の和集合を 1 枚のサブグラフとして抽出する。"
-            "--hops 0 を指定すると、指定したノードだけ（相互接続のみ）を描画する"
+            "到達できる範囲の和集合を描く。"
+            "--hops 0 を指定すると、指定したノードだけ（相互接続のみ）を描く"
         ),
     )
     ap.add_argument(
@@ -170,7 +143,7 @@ def run_d2v() -> None:
         type=int,
         default=1,
         metavar="N",
-        help="--focus 指定時に注目ノードから何ホップ先まで含めるか（0 で指定ノードのみ。1 または 2 を推奨。デフォルト: 1）",
+        help="--focus 指定時に注目ノードから何ホップ先まで含めるか（0 で指定ノードのみ。デフォルト: 1）",
     )
     ap.add_argument(
         "--zone",
@@ -179,19 +152,8 @@ def run_d2v() -> None:
         default=None,
         metavar="ZONE",
         help=(
-            "指定したゾーンだけを描画対象にした図を 1 枚生成する（分割は行わない）。"
-            "複数指定（例: --zone dc-core dc-fabric）するとまとめて 1 枚に描画する。"
-            "対象外ゾーンへ跨る接続は境界スタブとして表示される"
-        ),
-    )
-    ap.add_argument(
-        "--zone-opacity",
-        type=float,
-        default=0.4,
-        metavar="0.0-1.0",
-        help=(
-            "ゾーン（cluster）背景色の不透明度。背景が濃いときに下げると淡くなる"
-            "（1.0=不透明、例: 0.4でかなり淡く。デフォルト: 0.4）"
+            "指定したゾーンの図だけを描く（複数指定するとゾーンごとに 1 枚）。"
+            "ほかのゾーンへの線は、外のゾーンの印につながる"
         ),
     )
     ap.add_argument(
@@ -211,13 +173,9 @@ def run_d2v() -> None:
     console.print(Panel(
         f"入力ファイル     : [bold cyan]{args.input}[/bold cyan]\n"
         f"出力ディレクトリ : [bold cyan]{args.output_dir}[/bold cyan]\n"
-        f"フォーマット     : [bold cyan]{args.format}[/bold cyan]\n"
-        f"最大イテレーション: [bold cyan]{args.max_iter}[/bold cyan]\n"
-        f"合格スコア閾値   : [bold cyan]{args.threshold}/10[/bold cyan]\n"
-        f"分割しきい値     : "
-        + ("[bold cyan]無効[/bold cyan]" if args.no_split
-           else f"[bold cyan]{args.split_threshold} ノード超で分割[/bold cyan]"),
-        title="[bold blue]d2v  ネットワーク構成図ジェネレーター[/bold blue]",
+        f"表記の規約       : [bold cyan]{args.notation or '(.env の D2V_NOTATION_PATH)'}[/bold cyan]\n"
+        f"線の引き方       : [bold cyan]{args.routing or '(規約のまま)'}[/bold cyan]",
+        title="[bold blue]d2v  ネットワーク構成図[/bold blue]",
         expand=False,
     ))
 
@@ -242,20 +200,18 @@ def run_d2v() -> None:
             sys.exit(1)
         console.print()
 
-    # ── 生成ジョブ実行（service 経由。single/split/focus/zone を自動判別）──
+    # ── 作図（service 経由。single/split/focus/zone を自動判別）──
     params = D2VParams(
         input_path=args.input,
         output_dir=args.output_dir,
-        fmt=args.format,
-        max_iter=args.max_iter,
-        threshold=args.threshold,
-        patience=args.patience,
+        notation=args.notation,
+        routing=args.routing,
+        site=args.site,
         no_split=args.no_split,
-        split_threshold=args.split_threshold,
+        no_aggregate=args.no_aggregate,
         focus=args.focus,
         hops=args.hops,
         zone=args.zone,
-        zone_opacity=args.zone_opacity,
     )
     try:
         result = service.run_d2v_job(params, progress=_cli_progress)
@@ -267,92 +223,43 @@ def run_d2v() -> None:
 
 
 def _cli_progress(event: ProgressEvent) -> None:
-    """service が emit するジョブレベルの進捗を rich で表示する。
-
-    パイプライン内の詳細（イテレーション・スコア等）は pipeline.run が自身の
-    コンソールに出力するため、ここではジョブレベルのイベントのみを扱う。
-    """
+    """service が emit する進捗を rich で表示する。"""
     if event.stage == "topology":
         console.print(Rule("[bold]Step 1  トポロジ解析[/bold]"))
         console.print(event.extra.get("text", ""))
     elif event.stage == "plan":
-        mode = event.extra.get("mode")
-        if mode == "single":
-            console.print(Rule("[bold]Step 2  生成 → 評価 → 改善ループ[/bold]"))
-        elif mode == "split":
-            total = event.total or 0
-            console.print(Rule(
-                f"[bold]Step 2  分割生成（{total} 枚: 俯瞰図 + ゾーン詳細）[/bold]"
-            ))
-            console.print(
-                f"  [yellow]ノード数がしきい値 {event.extra.get('split_threshold')} を超えたため、"
-                f"zone 単位で {total} 枚に分割します。[/yellow]"
-            )
-    elif event.stage == "diagram_start":
-        idx = (event.iteration or 0) + 1
         total = event.total or 0
-        title = event.extra.get("title", "")
+        console.print(Rule(f"[bold]Step 2  作図（{total} 枚）[/bold]"))
         if event.extra.get("mode") == "split":
-            console.print(Rule(f"[bold cyan]図 {idx}/{total}  {title}[/bold cyan]"))
-        else:
-            console.print(Rule(f"[bold]Step 2  {title}[/bold]"))
-        console.print(event.extra.get("text", ""))
+            console.print(
+                f"  [yellow]機器の数が規約の split.max-nodes を超えたため、"
+                f"ゾーンの概要とゾーンごとの図の {total} 枚に分けます。[/yellow]"
+            )
+    elif event.stage == "diagram_done":
+        for w in event.extra.get("warnings") or []:
+            console.print(f"  [yellow]注意 ({event.extra.get('title', '')}): {w}[/yellow]")
 
 
 def _print_job_summary(args: argparse.Namespace, result: "service.D2VJobResult") -> None:
-    """ジョブ完了後の最終サマリーをモード別に表示する。"""
-    if result.mode == "split":
-        _print_split_summary(args, result)
-    else:
-        _print_single_summary(args, result)
-
-
-def _print_single_summary(args: argparse.Namespace, result: "service.D2VJobResult") -> None:
-    """single / focus / zone（1 枚）の最終サマリー。"""
-    output = result.outputs[0]
-    best = output.result.best_result
-    score_color = (
-        "green" if best.score >= args.threshold
-        else "yellow" if best.score >= 6
-        else "red"
-    )
-    # スコア推移グラフの生成（複数イテレーションがあった場合のみ）
-    plot_path: Path | None = None
-    if len(output.result.records) > 1:
-        plot_path = visualizer.plot_score_history(
-            output.result.records,
-            args.output_dir / "score_history.png",
-            args.threshold,
-        )
-
-    console.print(Panel(
-        f"最終スコア       : [{score_color}]{best.score}/10[/{score_color}]\n"
-        f"イテレーション数 : {output.result.total_iterations}/{args.max_iter}\n"
-        f"出力ファイル     : [bold]{output.final_image}[/bold]"
-        + (f"\n凡例ファイル     : [bold]{output.final_legend}[/bold]" if output.final_legend else "")
-        + (f"\nスコアグラフ     : [bold]{plot_path}[/bold]" if plot_path else ""),
-        title="[bold green]✓ 完了[/bold green]",
-        expand=False,
-    ))
-
-
-def _print_split_summary(args: argparse.Namespace, result: "service.D2VJobResult") -> None:
-    """分割生成（複数枚）の最終サマリー。"""
-    summary = Table(title="分割生成サマリー", show_header=True, header_style="bold")
+    """ジョブ完了後のサマリー（図ごとの物差しと出力ファイル）。"""
+    summary = Table(title="作図サマリー", show_header=True, header_style="bold")
     summary.add_column("#", style="dim", width=4, justify="center")
     summary.add_column("図", overflow="fold")
-    summary.add_column("スコア", width=8, justify="center")
+    summary.add_column("機器", justify="right")
+    summary.add_column("線", justify="right")
+    summary.add_column("交差", justify="right")
+    summary.add_column("線の引き方")
     summary.add_column("出力ファイル", overflow="fold")
     for i, output in enumerate(result.outputs, start=1):
-        score = output.score
-        color = "green" if score >= args.threshold else "yellow" if score >= 6 else "red"
+        m = output.metrics
         summary.add_row(
-            str(i), output.title, f"[{color}]{score}/10[/{color}]", str(output.final_image)
+            str(i), output.title, str(m.get("nodes", "")), str(m.get("links", "")),
+            str(m.get("crossings", "")), str(m.get("routing", args.routing or "")), str(output.final_image),
         )
     console.print()
     console.print(summary)
     console.print(Panel(
-        f"生成枚数         : [bold]{len(result.outputs)}[/bold] 枚\n"
+        f"枚数             : [bold]{len(result.outputs)}[/bold] 枚\n"
         f"出力ディレクトリ : [bold]{args.output_dir}[/bold]",
         title="[bold green]✓ 完了[/bold green]",
         expand=False,
@@ -388,13 +295,14 @@ def run_v2d(argv: list[str]) -> None:
     ap.add_argument(
         "--rerender",
         action="store_true",
-        help="生成した YAML を d2v で再描画し往復ループを閉じる（LLM を使用）",
+        help="生成した YAML を構成図 (SVG) に描き直し、往復を閉じる（描き直しに LLM は使わない）",
     )
     ap.add_argument(
-        "--format", "-f",
-        choices=["png", "svg"],
-        default="png",
-        help="再描画時の出力フォーマット（デフォルト: png）",
+        "--notation",
+        type=Path,
+        default=None,
+        metavar="NOTATION_YAML",
+        help="描き直しに使う表記の規約 notation.yaml（省くと .env の D2V_NOTATION_PATH）",
     )
     args = ap.parse_args(argv)
 
@@ -457,16 +365,19 @@ def run_v2d(argv: list[str]) -> None:
 
     # ── 再描画（d2v 往復） ────────────────────────────────────────
     if args.rerender:
-        console.print(Rule("[bold]Step 3  d2v で再描画（往復ループ）[/bold]"))
-        rr = v2d_evaluate.rerender_with_d2v(
-            result.yaml_path,
-            args.output_dir / "rerender",
-            fmt=args.format,
-        )
+        console.print(Rule("[bold]Step 3  構成図に描き直す（往復）[/bold]"))
+        try:
+            image = v2d_evaluate.rerender_with_d2v(
+                result.yaml_path,
+                args.output_dir / "rerender",
+                notation=args.notation,
+            )
+        except (D2VJobError, D2VError) as e:
+            console.print(f"\n[bold red]✗ {e}[/bold red]\n")
+            sys.exit(1)
         console.print(Panel(
-            f"再描画画像       : [bold]{rr.best_image}[/bold]\n"
-            f"再描画スコア     : [bold]{rr.best_result.score}/10[/bold]",
-            title="[bold green]✓ 再描画完了[/bold green]",
+            f"描き直した図     : [bold]{image}[/bold]",
+            title="[bold green]✓ 描き直し完了[/bold green]",
             expand=False,
         ))
 
@@ -562,8 +473,10 @@ def run_diff(argv: list[str]) -> None:
                     metavar="DIR", help="差分図の出力先（デフォルト: output/diff）")
     ap.add_argument("--summarize", action="store_true",
                     help="差分を LLM で自然言語要約する（LLM を使用）")
-    ap.add_argument("--format", "-f", choices=["png", "svg"], default="png",
-                    help="差分図の出力フォーマット（デフォルト: png）")
+    ap.add_argument("--notation", type=Path, default=None, metavar="NOTATION_YAML",
+                    help="差分図に使う表記の規約 notation.yaml（省くと .env の D2V_NOTATION_PATH）")
+    ap.add_argument("--routing", choices=list(service.ROUTINGS), default=None,
+                    help="差分図の線の引き方（省くと規約の layout.routing）")
     ap.add_argument("--no-image", action="store_true",
                     help="差分図を生成せず、構造差分のみ出力する")
     ap.add_argument("--json", action="store_true",
@@ -606,14 +519,15 @@ def run_diff(argv: list[str]) -> None:
         try:
             image = diff_mod.render_diff_diagram(
                 before, after, topo_diff, args.output_dir,
-                stem=f"{args.before.stem}__{args.after.stem}", fmt=args.format,
+                service.resolve_notation(args.notation),
+                stem=f"{args.before.stem}__{args.after.stem}", routing=args.routing,
             )
             console.print(Panel(
                 f"差分図 : [bold]{image}[/bold]",
                 title="[bold green]✓ 差分図を生成しました[/bold green]",
                 expand=False,
             ))
-        except D2VError as e:
+        except (D2VJobError, D2VError, ValueError) as e:
             console.print(f"[yellow]差分図の生成に失敗しました: {e}[/yellow]")
 
     # 終了コード: 差分ありで 1（CI の変更検知用）。--exit-zero で常に 0。

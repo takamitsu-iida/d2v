@@ -1,45 +1,36 @@
 # d2v — Diagram to Vision
 
-YANGモデル（`iida-network-model`）に準拠したネットワークトポロジをYAML形式で定義し、LLM (OpenAI / Azure OpenAI / Anthropic / Ollama) を通じて Graphviz の構成図（PNG / SVG）に変換するツールです。
+YANGモデル（`iida-network-model`）に準拠したネットワークトポロジをYAML形式で定義し、ネットワーク構成図（SVG）に変換するツールです。
 
-生成した図を評価し、スコアが閾値に達するまで自律的に改善するループ構造を持ちます。
+構成図は**決定論のレイアウト**（`d2v.diagram`）で描きます。同じ入力からは同じ図が出ます。LLM と Graphviz は使いません。色・形・線の種類は表記の規約（`notation.yaml`）に従い、d2v のコードには持ちません。
 
 逆方向の **v2d（vision-to-diagram）** も同梱しており、構成図の**画像**から YANGモデル
-（`iida-network-model`）に準拠したYAMLファイルを生成できます（[v2d のセクション](#v2d--画像からトポロジ-yaml-を生成vision-to-diagram)を参照）。
+（`iida-network-model`）に準拠したYAMLファイルを生成できます（[v2d のセクション](#v2d--画像からトポロジ-yaml-を生成vision-to-diagram)を参照。こちらは LLM を使います）。
 
-さらに、AI 支援でネットワーク設計を進めるための 3 つのツールを同梱しています。
+さらに、ネットワーク設計を進めるための 3 つのツールを同梱しています。
 
 - **validate（セマンティック検証 / design lint）**: スキーマ検証を超えて、宙ぶらりんリンク・重複・IP 整合・単一障害点（SPOF）・冗長性・ゾーンポリシーなど**設計そのものの妥当性**を検査します（[validate のセクション](#validate--セマンティック検証design-lint)）。
 
-- **diff（意味的 diff ＋ 差分図）**: 2 つのトポロジ YAML の**構造差分**を検出し、追加/削除/変更を色分けした差分図を生成します。機器/リンク障害時の到達不能範囲（blast radius）も算出できます（[diff のセクション](#diff--トポロジの意味的-diff--差分図)）。
+- **diff（意味的 diff ＋ 差分図）**: 2 つのトポロジ YAML の**構造差分**を検出し、追加/削除/変更を規約の印と色で示した差分図を生成します。機器/リンク障害時の到達不能範囲（blast radius）も算出できます（[diff のセクション](#diff--トポロジの意味的-diff--差分図)）。
 
 - **report（設計書生成）**: トポロジ YAML から**Markdown / JSON 形式の設計書**を生成します。ネットワーク概要・ゾーン構成・デバイス台帳・IF 一覧・物理接続・LAG/VLAN/サブネット・ゾーン間接続マトリクスを一括出力します（[report のセクション](#report--設計書生成)）。
 
-これらの検出・算出はすべて**決定論的（LLM 非依存・追加依存なし）**で、LLM は理由付けや要約の補助にのみ使います。
+これらの検出・算出・作図はすべて**決定論的（LLM 非依存）**です。LLM を使うのは、v2d の画像の読み取りと、validate の理由付け（`--explain`）・diff の要約（`--summarize`）だけです。
 
 ```
-YAML (iida-network-model)
+YAML (iida-network-model)          notation.yaml (表記の規約)
+        │                                 │
+        ▼                                 ▼
+  diagram/semantics.py   ← 段・冗長の組・LAG・端末のまとめを決める
         │
         ▼
-    parser.py        ← トポロジを構造化テキストに変換
+  diagram/layout.py      ← 段ごとの行に置き、交差を減らす
+        │                   線の引き方: straight (直線) / ortho (直交) / auto
+        ▼
+  diagram/svg.py         ← SVG を描く（形 = 機器の種類、色 = ゾーン、凡例は使った表現だけ）
         │
         ▼
-  partitioner.py     ← 大規模時に zone 単位で俯瞰図＋詳細図に自動分割
-        │
-        ▼
-   generator.py      ← LLM に DOT コードを生成させる
-        │
-        ▼
-   evaluator.py      ← ルールベース + LLM で品質評価（1〜10点）
-        │  score < threshold
-        ▼
-   improver (pipeline.py) ← LLM に改善させてループ
-        │  score ≥ threshold or max_iter
-        ▼
-    renderer.py      ← DOT → PNG / SVG
-        │
-        ▼
-   visualizer.py     ← スコア推移グラフ (score_history.png)
+  diagram/metrics.py     ← 物差し（交差・重なり・線の長さ）
 ```
 
 ## 必要環境
@@ -47,28 +38,10 @@ YAML (iida-network-model)
 | 項目 | バージョン |
 |------|-----------|
 | Python | 3.11 以上 |
-| Graphviz (system) | 2.40 以上 |
-| LLM API キー | OpenAI / Anthropic / Ollama のいずれか |
+| 表記の規約 | `notation.yaml`（configbrain2 の `docs/diagram/notation.yaml` が社内標準の正本。試すだけなら `tests/fixtures/notation.yaml`） |
+| LLM API キー | v2d・`--explain`・`--summarize` を使うときだけ（OpenAI / Azure OpenAI / Anthropic / Ollama のいずれか） |
 
-Graphviz のインストール（Ubuntu/Debian）：
-
-```bash
-sudo apt install graphviz
-```
-
-ノードのアイコンは d2v に**組み込みのデバイスアイコン画像**として同梱しています。ノードのタイプ（`device-type`）ごとに以下のアイコンが自動で割り当てられます。
-
-| ノードタイプ | `device-type` | アイコン |
-|--------------|---------------|----------|
-| ルータ | `router` | 双方向矢印付きの筐体（青） |
-| スイッチ（L2/L3） | `switch` | ポート付きの筐体（緑） |
-| ファイアウォール | `firewall` | レンガ壁（赤） |
-| サーバ | `server` | ラック筐体（グレー） |
-| PC端末 / ホスト | `host` | モニタ（紫） |
-| ロードバランサ | `load-balancer` | 分散ツリー（橙） |
-| 不明 | 上記以外 | 汎用ボックス（淡グレー） |
-
-アイコンは PNG 出力ではラスタ画像として、SVG 出力ではベクター画像としてノードに埋め込まれます（SVG は外部ファイル参照を持たない自己完結形式）。アイコン画像は `src/d2v/assets/icons/` に配置され、`d2v.icons.write_assets()` で再生成できます。
+Graphviz は要りません。
 
 <br><br>
 
@@ -81,30 +54,33 @@ sudo apt install graphviz
 git clone https://github.com/yourname/d2v.git
 cd d2v
 
-# 2. 依存をインストール（.venv を自動作成し uv.lock で固定）
-uv sync --extra llm                          # LLM と Graphviz の経路 (main.py)
+# 2. 依存をインストール（.venv を自動作成）
+uv sync --extra llm                          # main.py（CLI・validate・diff・report・v2d）
 uv sync --extra llm --extra web              # ブラウザ GUI も使う場合
 uv sync --extra llm --extra web --extra dev  # 開発（テスト）も行う場合
-uv sync                                      # 決定論の構成図 (d2v.diagram) だけ。依存は PyYAML のみ
+uv sync                                      # ライブラリ d2v.diagram だけ。依存は PyYAML のみ
 
 # 3. 環境変数ファイルの作成
 cp .env.example .env
-# .env を編集して API キーと LLM_PROVIDER を設定
+# .env を編集して D2V_NOTATION_PATH（表記の規約のパス）を設定。LLM を使うなら API キーと LLM_PROVIDER も
 ```
+
+> extra の名前は `llm` ですが、`main.py` が使う rich・pydantic もここに入っています。構成図を描くだけなら LLM の API キーは要りません。
 
 インストール後は、次のいずれかでコマンドを実行します。
 
 ```bash
 # 方法 A: 仮想環境を有効化（以降 python main.py … がそのまま使える）
 source .venv/bin/activate
-python main.py -i examples/sample_topology_small.yaml
+python main.py -i examples/sample_topology_small.yaml --notation tests/fixtures/notation.yaml
 
 # 方法 B: 有効化せず uv run で都度実行
-uv run python main.py -i examples/sample_topology_small.yaml
+uv run python main.py -i examples/sample_topology_small.yaml --notation tests/fixtures/notation.yaml
 ```
 
 > 本 README のコマンド例は `python main.py …` と記載しています。`uv sync` 後に
 > `.venv` を有効化していない場合は、先頭に `uv run` を付けて実行してください。
+> また、`.env` に `D2V_NOTATION_PATH` を書いてあれば `--notation` は省けます（以降の例では省いています）。
 
 <details>
 <summary>uv を使わず pip でセットアップする場合</summary>
@@ -112,7 +88,7 @@ uv run python main.py -i examples/sample_topology_small.yaml
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -e '.[llm]'     # GUI も使うなら: pip install -e '.[llm,web]'。構成図だけなら pip install -e .
+pip install -e '.[llm]'     # GUI も使うなら: pip install -e '.[llm,web]'。ライブラリだけなら pip install -e .
 ```
 
 </details>
@@ -122,20 +98,13 @@ pip install -e '.[llm]'     # GUI も使うなら: pip install -e '.[llm,web]'�
 ### `.env` の設定例
 
 ```dotenv
-# OpenAI を使う場合
+# 表記の規約（構成図を描くのに必須。--notation で渡すなら不要）
+D2V_NOTATION_PATH=/path/to/notation.yaml
+
+# 以下は LLM を使う機能（v2d・--explain・--summarize）のときだけ
 LLM_PROVIDER=openai
 OPENAI_API_KEY=sk-...
 OPENAI_MODEL=gpt-4o
-
-# Anthropic を使う場合
-LLM_PROVIDER=anthropic
-ANTHROPIC_API_KEY=sk-ant-...
-ANTHROPIC_MODEL=claude-3-5-sonnet-20241022
-
-# ローカル Ollama を使う場合
-LLM_PROVIDER=ollama
-OLLAMA_BASE_URL=http://localhost:11434
-OLLAMA_MODEL=llama3.1:70b
 ```
 
 <br><br>
@@ -150,247 +119,53 @@ python main.py --input examples/sample_topology_small.yaml
 オプション:
   -i, --input TOPOLOGY_YAML   入力 YAML ファイルのパス（必須）
   -o, --output-dir DIR        出力ディレクトリ（デフォルト: output）
-  -f, --format {png,svg}      出力フォーマット（デフォルト: png）
-  -n, --max-iter N            最大イテレーション数（デフォルト: 3）
-  -t, --threshold SCORE       合格スコア閾値 1〜10（デフォルト: 8）
-  --split-threshold N         このノード数を超え、かつ zone 情報がある場合に
-                              俯瞰図＋ゾーン詳細図へ自動分割（デフォルト: 40）
-  --no-split                  自動分割を無効化し、常に 1 枚の図として生成する
-  --focus DEVICE_ID           注目ノード（device-id）から --hops ホップ以内の
-                              ノードだけを抜き出した集中図を 1 枚生成する
-  --hops N                    --focus 指定時に何ホップ先まで含めるか
-                              （1 または 2 を推奨。デフォルト: 1）
-  --zone ZONE [ZONE ...]      指定したゾーンだけを描画対象にした図を 1 枚生成する
-                              （複数指定でまとめて 1 枚。対象外ゾーンへの接続は
-                              境界スタブとして表示）
-  --zone-opacity 0.0-1.0      ゾーン（cluster）背景色の不透明度。背景が濃いときに
-                              下げると淡くなる（1.0=不透明。デフォルト: 0.4）
+  --notation NOTATION_YAML    表記の規約（省くと .env の D2V_NOTATION_PATH）
+  --routing {straight,ortho,auto}
+                              線の引き方（省くと規約の layout.routing。無ければ straight）
+  --site SITE_ID              拠点の ID（省くとモデルの機器すべて）
+  --no-split                  規約の split.max-nodes を超えても分割せず、1 枚で描く
+  --no-aggregate              端末を ×N にまとめない
+  --focus DEVICE_ID [...]     注目ノードから --hops ホップ以内の機器だけを描く
+  --hops N                    --focus 指定時に何ホップ先まで含めるか（デフォルト: 1）
+  --zone ZONE [ZONE ...]      指定したゾーンの図だけを描く（ゾーンごとに 1 枚）
+  --precheck                  作図前に design lint を行い、error があれば描かない
 ```
+
+出力は SVG です（`<出力ディレクトリ>/<入力の名前>_<図の key>.svg`）。PNG が要るときは、ブラウザや Inkscape などで SVG から変換してください。
 
 <br>
 
-### 大規模トポロジの自動分割（俯瞰図＋ゾーン詳細）
+### 線の引き方（`--routing`）
 
-ノード数が `--split-threshold`（デフォルト 40）を超え、かつ各デバイスに `zone` が
-設定されている場合、図を複数枚に自動分割します。
+| 値 | 引き方 |
+|----|--------|
+| `straight` | 機器から機器へ斜めの直線（既定） |
+| `ortho` | 縦と横だけの直交。行の間のレーンを等間隔に分け、インタフェース名は機器の辺にチップで並べる |
+| `auto` | 両方を描いて、直交にしても図が膨らみすぎなければ直交、膨らむなら直線 |
 
-- **俯瞰図（overview）**: 各ゾーンを 1 つのまとまりに集約し、ゾーン間のリンクを
-  本数付きで示す全体地図。
-- **ゾーン詳細図**: ゾーンごとの内部詳細。他ゾーンへ跨る接続は「外部ゾーン参照
-  ノード（境界スタブ）」として破線で描画され、各図が自己完結します。関連する
-  L3 サブネットも自動抽出されます。
+小さい図・中くらいの図は直交が読みやすく、機器が多くて 1 枚に描く図は直線の方が収まります。`auto` はそれを高さと線の長さの比で決めます（閾値は規約の `layout.auto-max-height-ratio`・`layout.auto-max-length-ratio`）。
 
-分割することで 1 枚あたりのノード数・トークン量が減り、可読性の向上と LLM の
-レート制限（TPM）緩和の両方に効きます。しきい値以下、または `zone` 未設定の
-トポロジは従来どおり 1 枚で生成されます。
+<br>
+
+### 大規模トポロジの分割（ゾーンの概要＋ゾーンごとの図）
+
+機器の数が規約の `split.max-nodes` を超え、ゾーンが 2 つ以上あると、**ゾーンの概要** 1 枚と**ゾーンごとの図**に分けます。ゾーンの図では、ほかのゾーンへの線は外のゾーンの印につながります。
 
 ```bash
-# 大規模トポロジ（73 ノード）→ 俯瞰図＋ゾーン詳細に自動分割
-python main.py -i examples/sample_topology_large.yaml
-
-# 分割を無効化して 1 枚で生成
-python main.py -i examples/sample_topology_large.yaml --no-split
-
-# 分割しきい値を 20 ノードに引き下げ
-python main.py -i examples/sample_topology_large.yaml --split-threshold 20
+python main.py -i examples/sample_topology_large.yaml            # 分割する（73 ノード → 11 枚）
+python main.py -i examples/sample_topology_large.yaml --no-split # 1 枚で描く
+python main.py -i examples/sample_topology_large.yaml --zone dc-core dc-fabric   # このゾーンの図だけ
 ```
 
 <br>
 
-### 注目ノード集中図（1〜2 ホップ抽出）
-
-`--focus` に注目したいノードの `device-id` を指定すると、そのノードを中心に
-**物理接続を `--hops` ホップたどって到達できるノードだけ**を抜き出した部分構成図を
-1 枚生成します（このとき自動分割は行われません）。大規模トポロジの中で特定機器の
-周辺だけを素早く把握したいときに便利です。
-
-- 注目ノードは図の中心に強調して配置され、ホップ数が大きいノードほど外側に描かれます。
-- 各ノードには注目ノードからの距離（`N ホップ`）が注記されます。
-- 抽出範囲の外へ続く接続を持つ境界ノードには「この先に N 台の接続あり（省略）」と
-  注記され、図が全体の一部であることが分かります。
-- 範囲内のノードに関連する L3 サブネットも自動抽出されます。
-- **複数の注目ノードを指定**できます（例: `--focus spine-01 spine-02`）。この場合、
-  いずれかの注目ノードから `--hops` ホップ以内に到達できるノードの**和集合**を
-  1 枚のサブグラフとして抽出します。密接に関連する機器をまとめて中心に据えたいときに便利です。
+### 機器の周りの図（`--focus`）
 
 ```bash
-# spine-01 から 1 ホップ以内（直接の隣接ノードのみ）
-python main.py -i examples/sample_topology_large.yaml --focus spine-01
-
-# spine-01 から 2 ホップ以内
-python main.py -i examples/sample_topology_large.yaml --focus spine-01 --hops 2
-
-# spine-01 と spine-02 の 2 台を中心に 1 ホップ以内（和集合）
-python main.py -i examples/sample_topology_large.yaml --focus spine-01 spine-02
-```
-
-出力はサブディレクトリ `output/focus-<device-id>-<N>hop/` に生成され、ベスト画像は
-`output/<stem>_focus-<device-id>-<N>hop.png` に集約されます。
-複数指定時は device-id をハイフンで連結した名前になります
-（例: `focus-spine-01-spine-02-1hop`）。
-
-<br>
-
-### 指定ゾーンだけを描画（ゾーン限定図）
-
-`--zone` に描画したいゾーン名を指定すると、**そのゾーンに属するノードだけ**を
-描画対象にした図を 1 枚生成します（このとき自動分割は行われません）。特定エリアの
-内部構成だけを詳しく見たいときに便利です。
-
-- 複数のゾーンを指定できます（例: `--zone dc-core dc-fabric`）。指定したゾーンを
-  まとめて 1 枚に描画し、各ゾーンは背景色付きの cluster としてグルーピングされます。
-- 対象外ゾーンへ跨る接続は「外部ゾーン参照ノード（境界スタブ）」として破線で
-  描画され、図が自己完結します。多数の外部デバイスを持つゾーンは 1 ノードに集約されます。
-- 対象ゾーンに関連する L3 サブネットも自動抽出されます。
-
-```bash
-# dc-fabric ゾーンだけを描画
-python main.py -i examples/sample_topology_large.yaml --zone dc-fabric
-
-# dc-core と dc-fabric をまとめて 1 枚に描画
-python main.py -i examples/sample_topology_large.yaml --zone dc-core dc-fabric
-```
-
-出力はサブディレクトリ `output/zone-only-<zone>/` に生成され、ベスト画像は
-`output/<stem>_zone-only-<zone>.png` に集約されます（複数指定時はゾーン名をハイフンで連結）。
-
-> `--focus` と `--zone` は同時には指定できません。
-
-<br>
-
-### 実行例
-
-```bash
-# 小規模トポロジ（7 ノード）
-python main.py -i examples/sample_topology_small.yaml
-
-# 中規模トポロジ（23 ノード）、最大 5 回改善
-python main.py -i examples/sample_topology_medium.yaml -n 5
-
-# 大規模トポロジ（73 ノード）、zone 単位で自動分割
-python main.py -i examples/sample_topology_large.yaml
-
-# SVG で出力、閾値 9 点
-python main.py -i examples/sample_topology_small.yaml -f svg -t 9
-```
-
-<br>
-
-### 生成例（ギャラリー）
-
-以下は上記コマンドで実際に生成した図です。矢印なしの物理リンク（ポート名・IP セグメント付き）、
-淡いパステルのゾーン背景、バランスの取れた縦横比で描画されます。
-
-<br>
-
-#### 小規模トポロジ（7 ノード）
-
-```bash
-python main.py -i examples/sample_topology_small.yaml
-```
-
-![小規模トポロジの構成図](images/sample_topology_small_best.png)
-
-<br>
-
-#### 中規模トポロジ（23 ノード）
-
-```bash
-python main.py -i examples/sample_topology_medium.yaml -n 5
-```
-
-![中規模トポロジの構成図](images/sample_topology_medium_best.png)
-
-<br>
-
-#### 大規模トポロジ（73 ノード・自動分割）
-
-ノード数がしきい値を超えると、全体を俯瞰する **俯瞰図** と、ゾーンごとの **詳細図** に自動分割されます。
-
-```bash
-python main.py -i examples/sample_topology_large.yaml
-```
-
-**俯瞰図（ゾーン単位の全体地図）**
-
-![大規模トポロジの俯瞰図](images/sample_topology_large_overview.png)
-
-**ゾーン詳細図**
-
-代表的なゾーンを 3 つピックアップして掲載します。
-
-**DC Fabric（Leaf/Spine）** — 多数の外部接続をゾーン集約ノードにまとめ、`rankdir=LR` で縦積みに調整
-
-![DC Fabric ゾーン詳細図](images/sample_topology_large_zone-dc-fabric.png)
-
-**DC Server（サーバ群）**
-
-![DC Server ゾーン詳細図](images/sample_topology_large_zone-dc-server.png)
-
-**DMZ（公開サーバ領域）**
-
-![DMZ ゾーン詳細図](images/sample_topology_large_zone-dmz.png)
-
-その他のゾーン詳細図:
-
-| ゾーン | 図 |
-|--------|-----|
-| WAN Edge | [wan-edge](images/sample_topology_large_zone-wan-edge.png) |
-| Security | [security](images/sample_topology_large_zone-security.png) |
-| DC Core | [dc-core](images/sample_topology_large_zone-dc-core.png) |
-| Campus 棟A / 棟B / 棟C | [bldg-a](images/sample_topology_large_zone-campus-bldg-a.png) / [bldg-b](images/sample_topology_large_zone-campus-bldg-b.png) / [bldg-c](images/sample_topology_large_zone-campus-bldg-c.png) |
-| Management | [management](images/sample_topology_large_zone-management.png) |
-
-多数の外部デバイスと接続するゾーン（DC Fabric など）は、他ゾーンへの境界を
-「ゾーン集約ノード」にまとめ、横長になりすぎないよう `rankdir=LR` で縦積みに調整されます。
-
-<br>
-
-#### 注目ノード集中図（1 ホップ）
-
-大規模トポロジの中から `spine-01` を中心に、直接つながるノードだけを抜き出した例です。
-
-```bash
-python main.py -i examples/sample_topology_large.yaml --focus spine-01
-```
-
-![spine-01 を中心とした 1 ホップ集中図](images/sample_topology_large_focus-spine-01-1hop.png)
-
-<br>
-
-#### スコア推移
-
-改善ループを 2 回以上行った場合、イテレーションごとのスコア推移グラフが出力されます。
-
-![スコア推移グラフ](images/score_history.png)
-
-<br>
-
-### 出力ファイル
-
-```
-output/
-├── iter_00/
-│   ├── <stem>.dot          ← DOT ソースファイル
-│   ├── <stem>.png          ← 生成画像
-│   └── eval_iter00.json    ← 評価結果 JSON
-├── iter_01/
-│   └── ...
-├── <stem>_best.png         ← 最高スコアの画像（コピー）
-└── score_history.png       ← スコア推移グラフ（2 回以上の場合）
-```
-
-分割時（`--split-threshold` 超過）は、図ごとにサブディレクトリを作成し、
-ベスト画像を出力ルートに集約します。
-
-```
-output/
-├── overview/               ← 俯瞰図の iter_NN・評価結果
-├── zone-<zone名>/          ← 各ゾーン詳細図の iter_NN・評価結果
-│   └── ...
-├── <stem>_overview.png     ← 俯瞰図（ベスト）
-├── <stem>_zone-<zone名>.png ← 各ゾーン詳細図（ベスト）
-└── ...
+python main.py -i examples/sample_topology_large.yaml --focus spine-01            # 直につながる相手まで
+python main.py -i examples/sample_topology_large.yaml --focus spine-01 --hops 2   # 2 ホップ先まで
+python main.py -i examples/sample_topology_large.yaml --focus spine-01 spine-02   # 2 台の周りの和集合
+python main.py -i examples/sample_topology_large.yaml --focus spine-01 spine-02 --hops 0   # 指定した機器だけ
 ```
 
 <br><br>
@@ -440,135 +215,67 @@ network-model:
 d2v/
 ├── main.py                        ← CLI エントリポイント
 ├── src/d2v/
+│   ├── diagram/                   ← 決定論の構成図（依存は PyYAML だけ）
+│   │   ├── semantics.py           ← 意味付け（段・冗長の組・LAG・端末のまとめ）
+│   │   ├── layout.py              ← 配置（直線・直交・auto）
+│   │   ├── ortho.py               ← 直交の配線（レーン・通り道・線の ID の置き場所）
+│   │   ├── ports.py               ← ポートのチップと出口の間隔
+│   │   ├── svg.py                 ← SVG の描画
+│   │   ├── metrics.py             ← 物差し
+│   │   ├── layers.py / floors.py / wide.py / concept.py  ← レイヤー・フロア・広域・構想の図
+│   │   ├── preview.py / serve.py  ← エディタのプレビュー用の軽いサーバー
+│   │   └── synth.py
 │   ├── config.py                  ← pydantic-settings による設定管理
-│   ├── parser.py                  ← YAML → 構造化テキスト（TopologyModel）
-│   ├── partitioner.py             ← zone 単位の俯瞰図＋詳細図への自動分割
-│   ├── generator.py               ← LLM → DOT コード生成
-│   ├── renderer.py                ← DOT → PNG / SVG
-│   ├── evaluator.py               ← 品質評価（ルールベース + LLM）
-│   ├── pipeline.py                ← 生成→評価→改善ループ
-│   ├── visualizer.py              ← スコア推移グラフ（matplotlib）
+│   ├── parser.py                  ← YAML → TopologyModel
 │   ├── progress.py                ← 進捗イベント定義（CLI/GUI 共通）
 │   ├── validator.py               ← セマンティック検証（design lint）
 │   ├── diff.py                    ← 意味的 diff・差分図・影響分析（blast radius）
-│   ├── llm/                       ← LLM クライアント層
-│   │   ├── __init__.py            ← get_llm() ファクトリ関数
-│   │   ├── base.py                ← LLMClient 抽象基底クラス（vision 対応）
-│   │   ├── openai_client.py
-│   │   ├── azure_openai_client.py ← Azure OpenAI（api-key ヘッダー方式）
-│   │   ├── anthropic_client.py
-│   │   └── ollama_client.py
+│   ├── docgen.py                  ← 設計書生成
+│   ├── edit_assist.py             ← エディタ連携（カーソル行 → 機器）
+│   ├── llm/                       ← LLM クライアント層（v2d・--explain・--summarize で使う）
 │   ├── web/                       ← ブラウザ GUI（FastAPI）
 │   │   ├── app.py                 ← FastAPI アプリ・ルーティング
-│   │   ├── service.py             ← d2v/v2d オーケストレーション（CLI と共通）
+│   │   ├── service.py             ← 作図・v2d のオーケストレーション（CLI と共通）
 │   │   ├── jobs.py                ← 非同期ジョブ管理・SSE 進捗
 │   │   ├── events.py              ← ジョブ状態・イベントのシリアライズ
 │   │   └── static/                ← SPA（index.html / app.js / style.css）
 │   └── v2d/                       ← vision-to-diagram（画像 → YAML）
-│       ├── preprocess.py          ← 画像の正規化・データURL化
-│       ├── schema.py              ← 中間表現（ExtractedDiagram）
-│       ├── extractor.py           ← vision LLM で画像 → 中間表現
-│       ├── refine.py              ← 抽出結果の整合性補正
-│       ├── converter.py           ← 中間表現 → iida-network-model YAML
-│       ├── evaluate.py            ← 抽出精度の計測・d2v 再描画
-│       └── pipeline.py            ← 画像 → YAML の一連フロー
 ├── prompts/
-│   ├── diagram-system.md          ← DOT 生成システムプロンプト
-│   ├── diagram-system-overview.md ← 俯瞰図用の生成プロンプト
-│   ├── diagram-evaluator.md       ← 評価プロンプト（10 点満点）
-│   ├── diagram-evaluator-overview.md ← 俯瞰図用の評価プロンプト
-│   ├── diagram-improver.md        ← 改善プロンプト
 │   ├── v2d-extract.md             ← 画像 → 中間表現 抽出プロンプト
 │   ├── design-lint.md             ← validate の理由・修正案（--explain）プロンプト
 │   └── diagram-diff.md            ← diff の自然言語サマリ（--summarize）プロンプト
-├── examples/
-│   ├── sample_topology_small.yaml
-│   ├── sample_topology_medium.yaml
-│   ├── sample_topology_large.yaml
-│   └── sample_policy.yaml         ← validate 用サンプルポリシー（企業 NW 向け）
-├── tests/                         ← Web API・v2d の単体/回帰テスト（pytest）
-└── yang/
-    └── iida-network-model.yang    ← YANG モデル定義
+├── examples/                      ← サンプルのトポロジとポリシー
+├── editor/                        ← VS Code 拡張（構成図のプレビュー）
+├── tests/
+└── yang/                          ← YANG モデル定義（サブモジュール）
 ```
-
-<br><br>
-
-## 評価基準
-
-LLM は以下の観点で 10 点満点で評価します。ルールベースチェックでペナルティが加算されます。
-
-| 観点 | 配点 |
-|------|------|
-| 完全性（ノード・リンクの欠落なし） | 3 点 |
-| ラベル網羅性（taillabel / headlabel / IP） | 3 点 |
-| ゾーン分類（subgraph cluster の適切な設定） | 2 点 |
-| デザイン品質（視認性・線の交差最小化） | 2 点 |
 
 <br><br>
 
 ## diagram — 決定論の構成図（表記の規約に従う。LLM・Graphviz なし）
 
-`d2v.diagram` は、表記の規約 (`notation.yaml`。configbrain2 の `docs/diagram/notation.yaml` が社内標準の正本) を読み、拠点の図を決定論で描きます。依存は PyYAML だけです (`uv sync` / `pip install -e .`)。
+`main.py` の作図は `d2v.diagram` を呼んでいます。ライブラリとして直接使うこともでき、その場合の依存は PyYAML だけです (`uv sync` / `pip install -e .`)。表記の規約 (`notation.yaml`) は configbrain2 の `docs/diagram/notation.yaml` が社内標準の正本です。
 
 ```bash
 python -m d2v.diagram yang/examples/sample_enterprise_sites.yaml --notation tests/fixtures/notation.yaml --all-sites -o output/diagram
 python -m d2v.diagram examples/sample_topology_medium.yaml --notation tests/fixtures/notation.yaml --positions output/diagram/sample_topology_medium.positions.json
+python -m d2v.diagram examples/sample_topology_medium.yaml --notation tests/fixtures/notation.yaml --routing ortho
 ```
+
+`python -m d2v.diagram` は SVG のほかに、位置 (`*.positions.json`) と物差し (`*.metrics.json`) も書きます。
 
 - **意味付け** (`semantics.py`): 段は role → device-type (規約の tiers)。role の無いスイッチは名前 (core・dist・acc・spine・leaf など) から、だめなら接続から推測し、推測の印 (?) を付ける。冗長の組 (MLAG・HSRP / VRRP・互いにつながる 2 台・同じ相手の 2 台・名前の番号違い)、LAG を 1 本に、同じ機器につながる同じ種類の端末 3 台以上を ×N に、拠点の図では WAN の回線とキャリアの網 / 相手の拠点
 - **配置** (`layout.py`): 段ごとの行に置き、重心法で交差を減らす。組は A 系が左、ゾーンは行の中でまとめる。`positions` (前の出力) を渡すと、ある機器は動かさず、新しい機器だけを空いた所に置く。`pinned: true` は人の手直しとして優先
-- **描画** (`svg.py`): 形 = 機器の種類、色 = ゾーン、状態は枠と印 (`overlay`)、線の種類 = リンクの種類、太さ = 帯域、凡例は使った表現だけ。要素に `data-host` / `data-link`
+- **線の引き方** (`layout.py`・`ortho.py`): `routing` は `straight` (斜めの直線。既定)・`ortho` (直交。行の間のレーンを等間隔に分け、機器に当たらない通り道を通す)・`auto` (両方を描いて選ぶ)
+- **描画** (`svg.py`): 形 = 機器の種類、色 = ゾーン、状態は枠と印 (`overlay`)、線の種類 = リンクの種類、太さ = 帯域、凡例は使った表現だけ。要素に `data-host` / `data-link`。`overlay` の `"@links"` に `{connection-id: "added" | "removed"}` を渡すと、線を規約の `palettes.status` の色にする (差分図で使う)
 - **物差し** (`metrics.py`): 段の順・組の左右の違反、交差、重なり、線が機器の上を通る数、線の長さ。`stability()` で前の位置からの動き
 
 ```python
 from d2v.diagram import load_notation, render
 d = render(model, notation=load_notation("notation.yaml"), site="HQ",
-           overlay={"hq-core-01": {"status": ["warn"], "note": "WARN 2 件"}}, positions=saved)
+           overlay={"hq-core-01": {"status": ["warn"], "note": "WARN 2 件"}}, positions=saved, routing="auto")
 d.svg, d.positions, d.metrics, d.warnings
 ```
-
-## dot — LLM 非依存の決定論的生成（オフライン・フォールバック）
-
-LLM を一切使わず、`iida-network-model` YAML から Graphviz DOT を**決定論的に**組み立てて
-構成図（PNG / SVG）を出力するサブコマンドです。**API キー不要・オフライン可**で、同じ入力
-からは常に同じ図が得られます。
-
-通常の d2v フロー（生成 → 評価 → 改善ループ）とは独立しており、**評価も改善ループも行いません**。
-そのぶんレイアウト品質は LLM 経路に劣りますが、次のような場面のフォールバックとして機能します。
-
-- LLM の API キーが用意できない／ネットワークに繋がらない環境
-- コストや実行時間をかけずに、まず 1 枚を確実に描きたいとき
-- CI などで、入力が同じなら常に同一出力になる決定論的な生成が欲しいとき
-
-```bash
-# 小規模トポロジを PNG で生成（LLM 不使用）
-python main.py dot -i examples/sample_topology_small.yaml
-
-# SVG で出力
-python main.py dot -i examples/sample_topology_medium.yaml -f svg
-
-# 出力先やファイル名を指定し、生成した DOT も標準出力に表示
-python main.py dot -i examples/sample_topology_large.yaml -o output/det --stem large --print-dot
-```
-
-| オプション | 説明 |
-|-----------|------|
-| `--input, -i` | 入力トポロジ YAML（必須） |
-| `--output-dir, -o` | 出力ディレクトリ（デフォルト: `output`） |
-| `--format, -f` | `png` / `svg`（デフォルト: `png`） |
-| `--stem` | 出力ファイル名（拡張子なし。デフォルトは入力ファイル名） |
-| `--zone-opacity` | ゾーン背景色の不透明度 0.0〜1.0（デフォルト: 0.4） |
-| `--print-dot` | 生成した DOT コードを標準出力にも表示する |
-
-デバイス種別（`device-type`）ごとのアイコン・配色、ゾーン（`zone`）単位の `subgraph cluster`、
-ポート名（taillabel / headlabel）とセグメント（label）付きの無向エッジは、通常の d2v 出力と
-同様に付与されます。
-
-> 実装は単一モジュール [`src/d2v/detgen.py`](src/d2v/detgen.py) に完結しています。不要になった
-> 場合は、このファイルと `main.py` の `dot` サブコマンド振り分けブロック（数行）を削除するだけで、
-> 他機能に影響を与えずに撤去できます。
-
-<br><br>
 
 ## v2d — 画像からトポロジ YAML を生成（vision-to-diagram）
 
@@ -592,7 +299,7 @@ d2v の逆変換です。ネットワーク構成図の**画像（PNG / JPEG）*
    converter.py     ← iida-network-model YAML へ変換
         │
         ▼
-   evaluate.py      ← 正解との一致率計測 / d2v で再描画
+   evaluate.py      ← 正解との一致率計測 / 構成図に描き直す
 ```
 
 <br>
@@ -609,7 +316,7 @@ python main.py v2d -i diagram.png -o output/v2d
 # 正解 YAML を指定して抽出精度を計測
 python main.py v2d -i diagram.png -t examples/sample_topology_small.yaml
 
-# 生成した YAML を d2v で再描画し往復ループを閉じる
+# 生成した YAML を構成図 (SVG) に描き直し、往復を閉じる
 python main.py v2d -i diagram.png --rerender
 ```
 
@@ -618,8 +325,8 @@ python main.py v2d -i diagram.png --rerender
   -i, --input IMAGE       入力画像ファイル（PNG / JPEG・必須）
   -o, --output-dir DIR    出力ディレクトリ（デフォルト: output/v2d）
   -t, --truth YAML        正解トポロジ YAML（指定すると抽出精度を計測）
-      --rerender          生成 YAML を d2v で再描画（LLM を使用）
-  -f, --format {png,svg}  再描画時の出力フォーマット（デフォルト: png）
+      --rerender          生成 YAML を構成図 (SVG) に描き直す（描き直しに LLM は使わない）
+      --notation YAML     描き直しに使う表記の規約（省くと .env の D2V_NOTATION_PATH）
 ```
 
 > v2d は画像入力に対応した LLM が必要です（例: Azure OpenAI gpt-4o / gpt-5.x）。
@@ -640,7 +347,7 @@ output/v2d/
 
 ### 入力サンプル
 
-d2v が生成した図（[`images/`](images/)）をそのまま v2d の入力に使えます（往復テスト）。
+[`images/`](images/) の図（以前の版の d2v が Graphviz で描いた PNG）を v2d の入力に使えます（往復テスト）。
 
 ```bash
 python main.py v2d -i images/sample_topology_small_best.png \
@@ -771,10 +478,10 @@ CI の品質ゲートに使えます。d2v の作図前チェックとしても 
 
 2 つのトポロジ YAML（変更前 / 変更後）の**構造差分**を検出します。行 diff ではなく、
 ノード・エッジ・ゾーン・サブネットの追加/削除やノード属性の変更として捉え、
-**追加=緑・削除=赤（点線）・変更=橙**で色分けした 1 枚の差分図を生成します。
+差分図は、変更前後を重ねた和集合を構成図（`d2v.diagram`）で描き、**追加・削除・変更を規約の枠と印**（`status-marks` の added・removed・changed）で、**足す線・外す線を規約の色**（`palettes.status`。外す線は破線）で示します。
 
 ```bash
-# 構造差分の表示＋差分図の生成（output/diff/ に PNG と DOT を保存）
+# 構造差分の表示＋差分図の生成（output/diff/ に SVG を保存）
 python main.py diff --before before.yaml --after after.yaml
 
 # LLM で「何がどう変わったか」を自然言語要約（LLM 使用）
@@ -790,7 +497,8 @@ python main.py diff -b before.yaml -a after.yaml --json --no-image
   -a, --after AFTER_YAML      変更後のトポロジ YAML（必須）
   -o, --output-dir DIR        差分図の出力先（デフォルト: output/diff）
   --summarize                 差分を LLM で自然言語要約
-  -f, --format {png,svg}      差分図のフォーマット（デフォルト: png）
+  --notation NOTATION_YAML    差分図に使う表記の規約（省くと .env の D2V_NOTATION_PATH）
+  --routing {straight,ortho,auto}  差分図の線の引き方（省くと規約のまま）
   --no-image                  差分図を生成せず構造差分のみ出力
   --json                      構造差分を JSON で出力
   --exit-zero                 差分があっても終了コード 0（既定は差分ありで 1）
@@ -803,8 +511,8 @@ python main.py diff -b before.yaml -a after.yaml --json --no-image
 
 **影響分析（blast radius）**: `diff.impact(model, removed_devices=..., removed_edges=...)` で、
 ある機器/リンクを落としたときに**到達不能になるノード集合**を算出できます（`validator` の
-グラフ表現を共有）。`render_impact_diagram()` で、除去=灰(✖)・到達不能=赤・到達可能=緑に
-色分けした影響ハイライト図を出力できます。
+グラフ表現を共有）。`render_impact_diagram()` で、除いた機器を removed の印、届かなくなる機器を
+fail の印、切れる線を破線にした構成図（SVG）を出力できます。
 
 
 <br><br><br>
@@ -898,13 +606,12 @@ VSCodeで表示する場合は 「表示→ブラウザー」 です。
 ### できること
 
 - **d2v タブ**: サンプル選択 / ファイルアップロード / YAML 貼り付けから入力を選び、
-  CLI と同じパラメータ（format・max-iter・threshold・patience・mode・split-threshold・
-  no-split・focus+hops・zone・zone-opacity）を指定して生成。生成中は SSE で進捗ログと
-  スコア推移を逐次表示し、完了後に画像・DOT ソース・評価（スコア/ルールチェック/指摘）を
-  タブで確認し、画像・DOT をダウンロードできます。分割生成時は複数図をタブで切り替え可能。
+  CLI と同じパラメータ（表記の規約のパス・線の引き方・mode・no-split・focus+hops・zone）を
+  指定して描きます。完了後に図（SVG）と物差し（交差・重なりなど）・注意をタブで確認し、
+  SVG をダウンロードできます。分割したときは複数の図をタブで切り替えられます。
 - **v2d タブ**: 画像をドラッグ&ドロップ（またはファイル選択）してアップロードし、
   抽出した YAML・確信度・所見を表示。正解 YAML を指定すると精度（ノード/エッジ F1 ほか）を
-  表形式で表示し、「d2v で再描画」を有効にすると往復再描画の画像を並べて比較できます。
+  表形式で表示し、「構成図に描き直す」を有効にすると、描き直した図を元画像と並べて比較できます。
 - **検証タブ（design lint）**: サンプル選択 / YAML 貼り付けからセマンティック検証を実行し、
   重大度別に色分けした issue 一覧（ルール/内容/対象）を表示。`strict` と `--explain`（理由・修正案）に対応。
 - **diff タブ**: 変更前 / 変更後の YAML（サンプルまたは貼り付け）を比較し、構造差分（追加/削除/変更）と
@@ -926,11 +633,11 @@ VSCodeで表示する場合は 「表示→ブラウザー」 です。
    - **サンプル**: 同梱の `examples/*.yaml` から選択（「YAML をプレビュー欄に読み込む」で内容確認可）。
    - **ファイル**: 手元の `.yaml` を選択。
    - **貼り付け**: テキストエリアに YAML を直接貼り付け。
-3. 「パラメータ」でモードや閾値を設定します（`auto` は規模に応じて分割/単一を自動判別）。
+3. 「パラメータ」で表記の規約のパス（サーバーの `.env` に `D2V_NOTATION_PATH` があれば空でよい）・線の引き方・モードを設定します（`auto` は規約の `split.max-nodes` に従って分割/1 枚を決めます）。
    - `focus` を選ぶと注目ノード（device-id）とホップ数、`zone` を選ぶとゾーン名を指定できます。
-4. 「**▶ 生成する**」を押すと、右側に進捗ログとスコア推移が逐次表示されます。
-5. 完了後、**画像 / DOT / 評価** のタブで結果を確認し、画像・DOT をダウンロードできます。
-   分割生成時は上部のタブ（俯瞰図・各ゾーン詳細）で図を切り替えられます。
+4. 「**▶ 描く**」を押すと、右側に進捗ログが表示されます。
+5. 完了後、**画像 / 物差し** のタブで結果を確認し、SVG をダウンロードできます。
+   分割したときは上部のタブ（ゾーンの概要・各ゾーン）で図を切り替えられます。
 
 **v2d（画像 → YAML）**
 
@@ -938,7 +645,7 @@ VSCodeで表示する場合は 「表示→ブラウザー」 です。
 2. 構成図の画像（PNG / JPEG）を点線枠へドラッグ&ドロップ、またはファイル選択します。
 3. 必要に応じてオプションを設定します。
    - **正解 YAML**（任意）: 貼り付けると抽出精度（ノード/エッジ F1 ほか）を計測します。
-   - **d2v で再描画**: 抽出した YAML を d2v で描き直し、元画像と並べて比較します（LLM 使用）。
+   - **構成図に描き直す**: 抽出した YAML を構成図に描き直し、元画像と並べて比較します（描き直しに LLM は使いません）。
 4. 「**▶ 画像から YAML を抽出**」を押すと、抽出サマリ（ノード/エッジ/ゾーン/確信度）が表示されます。
 5. **YAML / 所見 / 精度 / 元画像・再描画** のタブで結果を確認し、YAML・サイドカー JSON を
    ダウンロードできます。「**この YAML で d2v 図を生成 →**」で d2v タブへ連携できます。
@@ -963,22 +670,21 @@ GUI は下記の REST API 上に構築されています。SSE（`text/event-str
 |---------|------|------|
 | GET | `/api/meta` | プロバイダ・既定値・サンプル一覧 |
 | GET | `/api/examples/{name}` | サンプル YAML の内容 |
-| POST | `/api/d2v/jobs` | d2v ジョブ作成（JSON）→ `job_id` |
+| POST | `/api/d2v/jobs` | 作図ジョブ作成（JSON。`notation`・`routing`・`no_split`・`focus`・`hops`・`zone`）→ `job_id` |
 | POST | `/api/v2d/jobs` | v2d ジョブ作成（multipart 画像）→ `job_id` |
 | POST | `/api/validate` | セマンティック検証（同期）→ issue 一覧 |
 | POST | `/api/diff` | 意味的 diff（同期）→ 構造差分＋差分図トークン |
 | POST | `/api/report` | 設計書生成（同期）→ Markdown / JSON |
-| GET | `/api/diff/image/{token}` | 差分図の画像 |
+| GET | `/api/diff/image/{token}` | 差分図（SVG） |
 | GET | `/api/jobs` | ジョブ一覧（履歴） |
 | GET | `/api/jobs/{id}` | ジョブ状態・結果メタ |
 | GET | `/api/jobs/{id}/events` | 進捗ストリーム（SSE） |
-| GET | `/api/jobs/{id}/image?key=…` | 生成画像（d2v） |
-| GET | `/api/jobs/{id}/dot?key=…` | DOT ソース（d2v） |
-| GET | `/api/jobs/{id}/eval?key=…` | 評価結果 JSON（d2v） |
+| GET | `/api/jobs/{id}/image?key=…` | 描いた図（SVG） |
+| GET | `/api/jobs/{id}/metrics?key=…` | 物差しと注意（JSON） |
 | GET | `/api/jobs/{id}/v2d/yaml` | 抽出 YAML（v2d） |
 | GET | `/api/jobs/{id}/v2d/sidecar` | サイドカー JSON（v2d） |
 | GET | `/api/jobs/{id}/v2d/original` | アップロード元画像（v2d） |
-| GET | `/api/jobs/{id}/v2d/rerender` | d2v 再描画画像（v2d） |
+| GET | `/api/jobs/{id}/v2d/rerender` | 構成図に描き直した図（v2d。SVG） |
 
 ```bash
 # 例: 設計書を Markdown で取得
@@ -990,7 +696,7 @@ curl -s -X POST http://127.0.0.1:8000/api/report \
 # 例: d2v ジョブを投げて job_id を得る
 curl -s -X POST http://127.0.0.1:8000/api/d2v/jobs \
   -H 'Content-Type: application/json' \
-  -d '{"source":"example","example":"sample_topology_small.yaml"}'
+  -d '{"source":"example","example":"sample_topology_small.yaml","notation":"/path/to/notation.yaml","routing":"auto"}'
 
 # 例: 画像から YAML を抽出（v2d）
 curl -s -X POST http://127.0.0.1:8000/api/v2d/jobs \

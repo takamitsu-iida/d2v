@@ -21,7 +21,7 @@ class TopologyParseError(ValueError):
 class TopologyModel:
     """パース済みトポロジの構造化モデル。
 
-    テキスト整形（``build_text``）や分割（``partitioner``）から再利用する。
+    テキスト整形（``build_text``）や検証・差分から再利用する。
     """
 
     devices: list[_YamlDict] = field(default_factory=list)
@@ -30,6 +30,7 @@ class TopologyModel:
     device_map: dict[str, _YamlDict] = field(default_factory=dict)
     lags: list[_YamlDict] = field(default_factory=list)
     vlans: list[_YamlDict] = field(default_factory=list)
+    raw: _YamlDict = field(default_factory=dict)      # 読んだ YAML そのまま (構成図 d2v.diagram に渡す)
 
     def zone_of(self, device_id: str) -> str:
         """デバイス ID からゾーン名を返す（未設定なら空文字）。"""
@@ -88,6 +89,7 @@ def load_model(path: Path) -> TopologyModel:
         device_map=device_map,
         lags=lags,
         vlans=vlans,
+        raw=raw,
     )
 
 

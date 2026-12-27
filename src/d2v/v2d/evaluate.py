@@ -141,30 +141,20 @@ def evaluate_files(pred_yaml: str | Path, truth_yaml: str | Path) -> V2dMetrics:
 def rerender_with_d2v(
     yaml_path: str | Path,
     output_dir: str | Path,
-    fmt: str = "png",
-    max_iter: int = 1,
-    threshold: int = 8,
-):
-    """v2d 出力 YAML を d2v で再描画し、元画像との視覚比較に用いる。
+    notation: str | Path | None = None,
+    routing: str | None = None,
+) -> Path:
+    """v2d 出力 YAML を構成図 (d2v.diagram。LLM なし) で描き直し、元画像との見比べに使う。
 
-    d2v の生成パイプラインを呼ぶため LLM を使用する。往復ループ
-    （画像 → v2d → YAML → d2v → 画像）を閉じるための補助。
+    往復（画像 → v2d → YAML → d2v → 図）を閉じるための補助。
 
     Returns:
-        d2v.pipeline.PipelineResult
+        描いた SVG の Path（分割されたときは 1 枚目）。
     """
-    from d2v import pipeline as d2v_pipeline
+    from d2v.web import service
 
-    yaml_path = Path(yaml_path)
-    model = parser.load_model(yaml_path)
-    text = parser.build_text(
-        model.devices, model.connections, model.subnets, model.device_map
-    )
-    return d2v_pipeline.run(
-        topology_text=text,
-        output_dir=Path(output_dir),
-        stem=yaml_path.stem,
-        fmt=fmt,
-        max_iterations=max_iter,
-        threshold=threshold,
-    )
+    result = service.run_d2v_job(service.D2VParams(
+        input_path=Path(yaml_path), output_dir=Path(output_dir), notation=Path(notation) if notation else None,
+        routing=routing, no_split=True,
+    ))
+    return result.outputs[0].final_image

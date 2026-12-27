@@ -11,11 +11,12 @@
   同一物理リンクを識別する。connection-id は表示ラベルにのみ使う（リネームで
   差分が発生しないようにするため）。
 
-Phase 0: データモデル・``compare()``・rich テキスト整形。
+差分図と影響範囲の図は、決定論の構成図 (``d2v.diagram``) に状態を重ねて描く (Graphviz は使わない)。
 """
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from typing import Any
@@ -24,7 +25,6 @@ from pydantic import BaseModel, Field
 from rich.console import Group, RenderableType
 from rich.text import Text
 
-from d2v import icons
 from d2v._graph_utils import make_edge_key
 from d2v.parser import TopologyModel
 
@@ -332,164 +332,69 @@ def render_diff(diff: TopologyDiff) -> RenderableType:
 
 
 # ---------------------------------------------------------------------------
-# 差分図（Graphviz DOT）: 和集合グラフを色分け描画
+# 差分図: 変更前後を重ねた和集合を、決定論の構成図 (d2v.diagram) で描く
 # ---------------------------------------------------------------------------
 
-# device-type → ノードアイコンは d2v.icons に一元化（絵文字は廃止）
 
-# 差分ステータス → (fillcolor, color, node style)
-_NODE_STATUS_STYLE: dict[str, tuple[str, str, str]] = {
-    "added": ("#E6F4EA", "#137333", "filled,rounded"),
-    "removed": ("#FCE8E6", "#C5221F", "filled,rounded,dashed"),
-    "changed": ("#FEF7E0", "#E37400", "filled,rounded"),
-    "unchanged": ("#F1F3F4", "#9AA0A6", "filled,rounded"),
-}
-
-# 差分ステータス → (color, style, penwidth)
-_EDGE_STATUS_STYLE: dict[str, tuple[str, str, str]] = {
-    "added": ("#137333", "solid", "2"),
-    "removed": ("#C5221F", "dashed", "2"),
-    "unchanged": ("#9AA0A6", "solid", "1"),
-}
+def _raw(model: TopologyModel) -> _YamlDict:
+    """構成図に渡す生の YAML (dict)。読んだままがあればその写し、無ければ TopologyModel から組み立てる。"""
+    if model.raw:
+        return copy.deepcopy(model.raw)
+    return {"network-model": {
+        "physical-layer": {"device": copy.deepcopy(model.devices),
+                           "physical-connection": copy.deepcopy(model.connections)},
+        "layer2-layer": {"link-aggregation": copy.deepcopy(model.lags), "vlan": copy.deepcopy(model.vlans)},
+        "layer3-layer": {"ip-subnet": copy.deepcopy(model.subnets)},
+    }}
 
 
-def _q(s: object) -> str:
-    """DOT 用にダブルクォートで囲む（内部のダブルクォートのみエスケープ）。"""
-    return '"' + str(s).replace('"', '\\"') + '"'
+def diff_union(
+    before: TopologyModel, after: TopologyModel, diff: TopologyDiff
+) -> tuple[_YamlDict, dict[str, Any]]:
+    """変更前後を重ねた **和集合のモデル** と、構成図に渡す状態 (overlay) を返す。
 
-
-def _collect_edge_status(
-    before: TopologyModel, after: TopologyModel
-) -> list[tuple[str, str, str]]:
-    """和集合エッジを (a_device, b_device, status) の決定的リストで返す。"""
-    entries: dict[frozenset, dict[str, Any]] = {}
-    for model, flag in ((before, "before"), (after, "after")):
-        for conn in model.connections:
-            key = make_edge_key(conn)
-            if key is None:
-                continue
-            eps = conn.get("endpoint", [])
-            entry = entries.setdefault(
-                key,
-                {
-                    "a": eps[0].get("device-id"),
-                    "b": eps[1].get("device-id"),
-                    "before": False,
-                    "after": False,
-                },
-            )
-            entry[flag] = True
-
-    out: list[tuple[str, str, str]] = []
-    for entry in entries.values():
-        if entry["before"] and entry["after"]:
-            status = "unchanged"
-        elif entry["after"]:
-            status = "added"
-        else:
-            status = "removed"
-        out.append((entry["a"] or "", entry["b"] or "", status))
-    out.sort(key=lambda t: (t[0], t[1], t[2]))
-    return out
-
-
-def _legend_dot() -> str:
-    return (
-        "    subgraph cluster_legend {\n"
-        '        label="凡例"; bgcolor="#FFFFFF"; color="#5F6368"; fontcolor="#3C4043";\n'
-        '        "legend_add"  [label="追加", fillcolor="#E6F4EA", color="#137333", style="filled,rounded"];\n'
-        '        "legend_del"  [label="削除", fillcolor="#FCE8E6", color="#C5221F", style="filled,rounded,dashed"];\n'
-        '        "legend_chg"  [label="変更", fillcolor="#FEF7E0", color="#E37400", style="filled,rounded"];\n'
-        '        "legend_same" [label="変更なし", fillcolor="#F1F3F4", color="#9AA0A6", style="filled,rounded"];\n'
-        '        "legend_add" -> "legend_del" -> "legend_chg" -> "legend_same" [style=invis];\n'
-        "    }"
-    )
-
-
-def build_diff_dot(
-    before: TopologyModel,
-    after: TopologyModel,
-    diff: TopologyDiff,
-) -> str:
-    """変更前後を重ねた**和集合グラフ**を色分けした Graphviz DOT を生成する。
-
-    追加=緑・削除=赤(点線)・変更=橙・無変更=淡灰で描画し、zone ごとに cluster 化する。
+    和集合は変更後を土台にし、外した機器と線を変更前から足す。overlay は機器ごとの状態
+    (規約 status-marks の added・removed・changed) と、``"@links"`` に線ごとの状態 (added・removed)。
     """
-    added = set(diff.nodes_added)
-    removed = set(diff.nodes_removed)
-    changed = {nc.device_id: nc for nc in diff.nodes_changed}
+    raw = _raw(after)
+    phys = raw.setdefault("network-model", {}).setdefault("physical-layer", {})
+    devices = phys.setdefault("device", [])
+    conns = phys.setdefault("physical-connection", [])
 
-    def _status(did: str) -> str:
-        if did in added:
-            return "added"
-        if did in removed:
-            return "removed"
-        if did in changed:
-            return "changed"
-        return "unchanged"
+    overlay: dict[str, Any] = {}
+    for did in diff.nodes_added:
+        overlay[did] = {"status": ["added"], "note": "追加"}
+    for did in diff.nodes_removed:
+        overlay[did] = {"status": ["removed"], "note": "削除"}
+        if did in before.device_map:
+            devices.append(copy.deepcopy(before.device_map[did]))
+    for nc in diff.nodes_changed:
+        overlay[nc.device_id] = {
+            "status": ["changed"],
+            "note": "変更: " + "; ".join(f"{c.field}: {c.before} → {c.after}" for c in nc.changes),
+        }
 
-    def _dev(did: str) -> _YamlDict:
-        return after.device_map.get(did) or before.device_map.get(did) or {}
-
-    node_ids = sorted(set(before.device_map) | set(after.device_map))
-
-    # zone ごとにグループ化（after の zone を優先）
-    by_zone: dict[str, list[str]] = {}
-    for did in node_ids:
-        by_zone.setdefault(_dev(did).get("zone") or "", []).append(did)
-
-    lines: list[str] = [
-        "digraph diff {",
-        "    compound=true; newrank=true; rankdir=TB;",
-        '    graph [fontname="Helvetica,Arial,sans-serif"];',
-        '    node [fontname="Helvetica,Arial,sans-serif", fontsize=10, shape=box, style="filled,rounded"];',
-        '    edge [fontname="Helvetica,Arial,sans-serif", fontsize=8];',
-    ]
-
-    def _emit_node(did: str, indent: str) -> None:
-        status = _status(did)
-        fill, color, style = _NODE_STATUS_STYLE[status]
-        dev = _dev(did)
-        label_lines = [did]
-        tooltip = {"added": "追加", "removed": "削除", "unchanged": "変更なし"}.get(status, "変更")
-        if did in changed:
-            fields = ", ".join(c.field for c in changed[did].changes)
-            label_lines.append(f"(変更: {fields})")
-            tooltip = "; ".join(
-                f"{c.field}: {c.before}→{c.after}" for c in changed[did].changes
-            )
-        label = icons.html_label(dev.get("device-type"), label_lines)
-        lines.append(
-            f'{indent}{_q(did)} [label={label}, fillcolor="{fill}", '
-            f'color="{color}", style="{style}", tooltip={_q(tooltip)}];'
-        )
-
-    ci = 0
-    for zone in sorted(by_zone):
-        members = by_zone[zone]
-        if zone:
-            lines.append(f"    subgraph cluster_z{ci} {{")
-            lines.append(
-                f"        label={_q(zone)}; bgcolor=\"#F8F9FA\"; "
-                f'color="#5F6368"; fontcolor="#3C4043";'
-            )
-            for did in members:
-                _emit_node(did, "        ")
-            lines.append("    }")
-            ci += 1
-        else:
-            for did in members:
-                _emit_node(did, "    ")
-
-    for a, b, status in _collect_edge_status(before, after):
-        color, style, pw = _EDGE_STATUS_STYLE[status]
-        lines.append(
-            f'    {_q(a)} -> {_q(b)} [color="{color}", style="{style}", penwidth={pw}];'
-        )
-
-    lines.append(_legend_dot())
-    lines.append("}")
-    return "\n".join(lines)
+    before_keys = {k: c for c in before.connections if (k := make_edge_key(c)) is not None}
+    after_keys = {k: c for c in after.connections if (k := make_edge_key(c)) is not None}
+    links: dict[str, str] = {}
+    used = {str(c.get("connection-id")) for c in conns}
+    for key, conn in after_keys.items():
+        if key not in before_keys and conn.get("connection-id"):
+            links[str(conn["connection-id"])] = "added"
+    for n, (key, conn) in enumerate(sorted(
+            ((k, c) for k, c in before_keys.items() if k not in after_keys),
+            key=lambda kc: str(kc[1].get("connection-id")))):
+        c = copy.deepcopy(conn)
+        cid = str(c.get("connection-id") or f"removed-{n}")
+        if cid in used:                       # 変更後に同じ ID の別の線がある
+            cid = f"{cid} (削除)"
+        c["connection-id"] = cid
+        used.add(cid)
+        conns.append(c)
+        links[cid] = "removed"
+    if links:
+        overlay["@links"] = links
+    return raw, overlay
 
 
 def render_diff_diagram(
@@ -497,18 +402,29 @@ def render_diff_diagram(
     after: TopologyModel,
     diff: TopologyDiff,
     output_dir,
+    notation: _YamlDict,
     stem: str = "diff",
-    fmt: str = "png",
+    routing: str | None = None,
 ):
-    """差分図をレンダリングして画像を保存する（DOT ソースも保存される）。
+    """差分図 (SVG) を描いて保存する。足す・外す・変わる機器は規約の枠と印、足す線・外す線は色と破線。
+
+    Args:
+        notation: 表記の規約 (d2v.diagram.load_notation の結果)。
 
     Returns:
-        生成した画像ファイルの Path。
+        生成した SVG ファイルの Path。
     """
-    from d2v import renderer
+    from pathlib import Path
 
-    dot_code = build_diff_dot(before, after, diff)
-    return renderer.render(dot_code, output_dir, stem=stem, fmt=fmt)
+    from d2v.diagram import render
+
+    raw, overlay = diff_union(before, after, diff)
+    d = render(raw, notation=notation, overlay=overlay, aggregate=False, title="差分 (変更前 → 変更後)", routing=routing)
+    out = Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / f"{stem}.svg"
+    path.write_text(d.svg, encoding="utf-8")
+    return path
 
 
 # ---------------------------------------------------------------------------
@@ -619,103 +535,43 @@ def render_impact(report: ImpactReport) -> RenderableType:
     return body
 
 
-# 影響ステータス → (fillcolor, color, style, fontcolor)
-_IMPACT_NODE_STYLE: dict[str, tuple[str, str, str, str]] = {
-    "reachable": ("#E6F4EA", "#137333", "filled,rounded", "#0B3D1E"),
-    "unreachable": ("#FCE8E6", "#C5221F", "filled,rounded", "#5F1512"),
-    "removed": ("#5F6368", "#3C4043", "filled,rounded,dashed", "#FFFFFF"),
-}
-
-
-def build_impact_dot(model: TopologyModel, report: ImpactReport) -> str:
-    """影響範囲をハイライトした Graphviz DOT を生成する。
-
-    除去機器=灰(破線)・到達不能=赤・到達可能=緑で塗り分け、除去/切断されたリンクは
-    赤の破線で描画する。
-    """
+def impact_overlay(model: TopologyModel, report: ImpactReport) -> dict[str, Any]:
+    """影響範囲を構成図に重ねる状態 (overlay): 除いた機器は removed、届かなくなる機器は fail、切れる線は removed。"""
     removed = set(report.removed_devices)
-    unreachable = set(report.unreachable)
-    removed_pairs = {
-        frozenset(lbl.split(" <-> ")) for lbl in report.removed_edges
-    }
-
-    def _status(did: str) -> str:
-        if did in removed:
-            return "removed"
-        if did in unreachable:
-            return "unreachable"
-        return "reachable"
-
-    node_ids = sorted(model.device_map)
-    by_zone: dict[str, list[str]] = {}
-    for did in node_ids:
-        by_zone.setdefault(model.device_map[did].get("zone") or "", []).append(did)
-
-    lines: list[str] = [
-        "digraph impact {",
-        "    compound=true; newrank=true; rankdir=TB;",
-        '    graph [fontname="Helvetica,Arial,sans-serif"];',
-        '    node [fontname="Helvetica,Arial,sans-serif", fontsize=10, shape=box, style="filled,rounded"];',
-        '    edge [fontname="Helvetica,Arial,sans-serif", fontsize=8];',
-    ]
-
-    def _emit_node(did: str, indent: str) -> None:
-        fill, color, style, fontcolor = _IMPACT_NODE_STYLE[_status(did)]
-        dev = model.device_map.get(did, {})
-        label_lines = [did]
-        if did in removed:
-            label_lines.append("(削除)")
-        label = icons.html_label(dev.get("device-type"), label_lines)
-        lines.append(
-            f'{indent}{_q(did)} [label={label}, '
-            f'fillcolor="{fill}", color="{color}", style="{style}", fontcolor="{fontcolor}"];'
-        )
-
-    ci = 0
-    for zone in sorted(by_zone):
-        members = by_zone[zone]
-        if zone:
-            lines.append(f"    subgraph cluster_iz{ci} {{")
-            lines.append(
-                f"        label={_q(zone)}; bgcolor=\"#F8F9FA\"; "
-                f'color="#5F6368"; fontcolor="#3C4043";'
-            )
-            for did in members:
-                _emit_node(did, "        ")
-            lines.append("    }")
-            ci += 1
-        else:
-            for did in members:
-                _emit_node(did, "    ")
-
+    removed_pairs = {frozenset(lbl.split(" <-> ")) for lbl in report.removed_edges}
+    overlay: dict[str, Any] = {did: {"status": ["removed"], "note": "除去"} for did in report.removed_devices}
+    for did in report.unreachable:
+        overlay[did] = {"status": ["fail"], "note": "到達不能"}
+    links: dict[str, str] = {}
     for conn in model.connections:
-        key = make_edge_key(conn)
-        if key is None:
+        if make_edge_key(conn) is None or not conn.get("connection-id"):
             continue
         eps = conn.get("endpoint", [])
         a, b = eps[0].get("device-id"), eps[1].get("device-id")
-        affected = (
-            a in removed or b in removed or frozenset((a, b)) in removed_pairs
-        )
-        if affected:
-            attrs = 'color="#C5221F", style="dashed", penwidth=2'
-        else:
-            attrs = 'color="#9AA0A6", style="solid", penwidth=1'
-        lines.append(f"    {_q(a)} -> {_q(b)} [{attrs}];")
-
-    lines.append("}")
-    return "\n".join(lines)
+        if a in removed or b in removed or frozenset((a, b)) in removed_pairs:
+            links[str(conn["connection-id"])] = "removed"
+    if links:
+        overlay["@links"] = links
+    return overlay
 
 
 def render_impact_diagram(
     model: TopologyModel,
     report: ImpactReport,
     output_dir,
+    notation: _YamlDict,
     stem: str = "impact",
-    fmt: str = "png",
+    routing: str | None = None,
 ):
-    """影響範囲ハイライト図をレンダリングして画像を保存する。"""
-    from d2v import renderer
+    """影響範囲を重ねた構成図 (SVG) を描いて保存する。"""
+    from pathlib import Path
 
-    dot_code = build_impact_dot(model, report)
-    return renderer.render(dot_code, output_dir, stem=stem, fmt=fmt)
+    from d2v.diagram import render
+
+    d = render(_raw(model), notation=notation, overlay=impact_overlay(model, report), aggregate=False,
+               title="影響範囲", routing=routing)
+    out = Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / f"{stem}.svg"
+    path.write_text(d.svg, encoding="utf-8")
+    return path

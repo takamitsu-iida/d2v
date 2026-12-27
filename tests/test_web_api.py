@@ -1,7 +1,7 @@
-"""Web GUI API のテスト（FastAPI TestClient・LLM をモックして高速化）。
+"""Web GUI API のテスト（FastAPI TestClient）。
 
-service 層（LLM を使う `run_d2v_job` / `run_v2d_job`）を軽量なフェイクへ差し替え、
-ジョブ作成・状態遷移・成果物取得・不正入力拒否といった API 層の挙動を検証する。
+構成図のジョブは決定論 (d2v.diagram。LLM・Graphviz なし) なので本物を動かす。LLM を使う `run_v2d_job` は
+軽量なフェイクへ差し替え、ジョブ作成・状態遷移・成果物取得・不正入力拒否といった API 層の挙動を検証する。
 """
 
 from __future__ import annotations
@@ -12,15 +12,14 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from d2v.evaluator import EvaluationResult, RuleCheckResult
-from d2v.pipeline import IterationRecord, PipelineResult
 from d2v.progress import ProgressEvent
 from d2v.web import app as app_module
 from d2v.web import jobs as jobs_module
 from d2v.web import service
-from d2v.web.service import D2VJobResult, DiagramOutput, V2DJobResult
+from d2v.web.service import V2DJobResult
 
 client = TestClient(app_module.app)
+NOTATION = str(Path(__file__).resolve().parent / "fixtures" / "notation.yaml")
 
 _PNG_1x1 = bytes.fromhex(
     "89504e470d0a1a0a0000000d494844520000000100000001080600000"
@@ -48,35 +47,9 @@ def _wait_state(job_id: str, timeout: float = 5.0) -> dict:
     raise AssertionError("ジョブがタイムアウトしました")
 
 
-def _fake_d2v(image_name: str = "diagram_best.png"):
-    """フェイクの run_d2v_job を返す（画像を書き出し D2VJobResult を返す）。"""
-    def _run(params, progress=None):
-        params.output_dir.mkdir(parents=True, exist_ok=True)
-        img = params.output_dir / image_name
-        img.write_bytes(_PNG_1x1)
-        if progress:
-            progress(ProgressEvent(stage="topology", message="解析"))
-            progress(ProgressEvent(stage="score", score=9, passed=True, is_best=True))
-        ev = EvaluationResult(
-            iteration=0, score=9, passed=True, issues=["軽微な指摘"],
-            rule_checks=RuleCheckResult(
-                node_count_ok=True, edge_count_ok=True, has_taillabel=True,
-                has_headlabel=True, has_subgraph_cluster=True, has_ip_labels=True,
-            ),
-        )
-        rec = IterationRecord(iteration=0, dot_code="digraph{}", image_path=img,
-                              result=ev, is_best=True)
-        pr = PipelineResult(best_dot="digraph G {}", best_result=ev,
-                            best_image=img, records=[rec])
-        out = DiagramOutput(key="single", title="構成図", final_image=img, result=pr)
-        return D2VJobResult(mode="single", outputs=[out],
-                            output_dir=params.output_dir, topology_text="t")
-    return _run
-
-
 def _fake_v2d():
     """フェイクの run_v2d_job を返す（YAML/サイドカーを書き出す）。"""
-    def _run(image_path, output_dir, truth_path=None, rerender=False, fmt="png", progress=None):
+    def _run(image_path, output_dir, truth_path=None, rerender=False, notation=None, progress=None):
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         yaml_path = output_dir / "out.yaml"
@@ -106,7 +79,7 @@ def test_meta():
     body = r.json()
     assert "llm_provider" in body
     assert "defaults" in body
-    assert set(body["formats"]) == {"png", "svg"}
+    assert body["formats"] == ["svg"] and "auto" in body["routings"]
 
 
 def test_example_valid():
@@ -146,30 +119,74 @@ def test_d2v_oversized_yaml():
     assert r.status_code == 413
 
 
-def test_d2v_lifecycle_and_artifacts(monkeypatch):
-    monkeypatch.setattr(service, "run_d2v_job", _fake_d2v())
+def test_d2v_lifecycle_and_artifacts():
     r = client.post("/api/d2v/jobs", json={
         "source": "example", "example": "sample_topology_small.yaml",
-        "max_iter": 1, "threshold": 1,
+        "notation": NOTATION, "routing": "ortho",
     })
     assert r.status_code == 200
     job_id = r.json()["job_id"]
 
     data = _wait_state(job_id)
-    assert data["state"] == "succeeded"
+    assert data["state"] == "succeeded", data
     assert data["mode"] == "single"
-    assert data["outputs"][0]["score"] == 9
+    out = data["outputs"][0]
+    assert out["metrics"]["nodes"] == 7 and out["image"].endswith(".svg")
 
-    # 成果物取得
-    assert client.get(f"/api/jobs/{job_id}/image").status_code == 200
-    dot = client.get(f"/api/jobs/{job_id}/dot")
-    assert dot.status_code == 200 and "digraph" in dot.text
-    ev = client.get(f"/api/jobs/{job_id}/eval").json()
-    assert ev["score"] == 9 and ev["passed"] is True
+    # 成果物取得 (SVG と物差し)。DOT と評価はもう無い
+    img = client.get(f"/api/jobs/{job_id}/image")
+    assert img.status_code == 200 and img.headers["content-type"].startswith("image/svg")
+    assert 'class="port"' in img.text                      # 直交の配線のチップ
+    m = client.get(f"/api/jobs/{job_id}/metrics").json()
+    assert m["metrics"]["links"] == out["metrics"]["links"]
+    assert client.get(f"/api/jobs/{job_id}/dot").status_code == 404
+    assert client.get(f"/api/jobs/{job_id}/eval").status_code == 404
+
+    # 進捗: 図ごとの完了が流れる
+    events = client.get(f"/api/jobs/{job_id}/events").text
+    assert "event: diagram_done" in events and "event: score" not in events
 
     # 履歴一覧に載る
     listing = client.get("/api/jobs").json()["jobs"]
-    assert any(j["id"] == job_id for j in listing)
+    assert any(j["id"] == job_id and j["diagram_count"] == 1 for j in listing)
+
+
+def test_d2v_split_focus_and_zone():
+    def run(**kw):
+        r = client.post("/api/d2v/jobs", json={
+            "source": "example", "example": "sample_topology_large.yaml", "notation": NOTATION, **kw})
+        assert r.status_code == 200
+        return _wait_state(r.json()["job_id"])
+
+    split = run()
+    assert split["state"] == "succeeded" and split["mode"] == "split"
+    keys = [o["key"] for o in split["outputs"]]
+    assert keys[0] == "all.zones" and "all.zone.dc-core" in keys
+    assert run(no_split=True)["mode"] == "single"
+
+    focus = run(focus=["spine-01", "spine-02"], hops=1)
+    assert focus["mode"] == "focus" and len(focus["outputs"]) == 1
+    zone = run(zone=["dmz", "dc-core"])
+    assert zone["mode"] == "zone" and [o["key"] for o in zone["outputs"]] == ["all.zone.dmz", "all.zone.dc-core"]
+
+    bad = run(zone=["nope"])
+    assert bad["state"] == "failed" and "nope" in bad["error"]
+    bad = run(focus=["nope"])
+    assert bad["state"] == "failed" and "nope" in bad["error"]
+
+
+def test_d2v_needs_notation(monkeypatch):
+    from d2v.config import settings
+    monkeypatch.setattr(settings, "d2v_notation_path", "")
+    r = client.post("/api/d2v/jobs", json={"source": "example", "example": "sample_topology_small.yaml"})
+    data = _wait_state(r.json()["job_id"])
+    assert data["state"] == "failed" and "notation" in data["error"]
+    # 設定 D2V_NOTATION_PATH があれば、要求に無くても描ける
+    monkeypatch.setattr(settings, "d2v_notation_path", NOTATION)
+    r = client.post("/api/d2v/jobs", json={"source": "example", "example": "sample_topology_small.yaml"})
+    assert _wait_state(r.json()["job_id"])["state"] == "succeeded"
+    assert client.post("/api/d2v/jobs", json={"source": "example", "example": "sample_topology_small.yaml",
+                                              "routing": "curvy"}).status_code == 400
 
 
 def test_job_not_found():
@@ -351,16 +368,29 @@ def test_diff_generates_image_and_serves_it():
     r = client.post("/api/diff", json={
         "before": {"source": "text", "yaml_text": _BEFORE_YAML},
         "after": {"source": "text", "yaml_text": _AFTER_YAML},
-        "image": True,
+        "image": True, "notation": NOTATION,
     })
     data = r.json()
     token = data["image_token"]
-    if token is None:
-        import pytest
-        pytest.skip("Graphviz 未インストールで画像が生成されなかった")
+    assert token and data["format"] == "svg" and data["image_error"] is None
     img = client.get(f"/api/diff/image/{token}")
     assert img.status_code == 200
-    assert img.headers["content-type"].startswith("image/")
+    assert img.headers["content-type"].startswith("image/svg")
+    # 足した機器・外した機器と、足した線・外した線
+    assert 'data-host="r3"' in img.text and 'data-host="r2"' in img.text
+    assert 'data-status="added"' in img.text and 'data-status="removed"' in img.text
+
+
+def test_diff_image_without_notation_reports_error(monkeypatch):
+    from d2v.config import settings
+    monkeypatch.setattr(settings, "d2v_notation_path", "")
+    data = client.post("/api/diff", json={
+        "before": {"source": "text", "yaml_text": _BEFORE_YAML},
+        "after": {"source": "text", "yaml_text": _AFTER_YAML},
+        "image": True,
+    }).json()
+    assert data["image_token"] is None and "notation" in data["image_error"]
+    assert data["diff"]["nodes_added"] == ["r3"]           # 差分そのものは返る
 
 
 def test_diff_image_unknown_token_404():
