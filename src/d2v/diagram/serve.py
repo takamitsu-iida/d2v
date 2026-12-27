@@ -2,13 +2,14 @@
 
     python -m d2v.diagram.serve --notation <notation.yaml> [--port 8001] [--routing straight|ortho|auto]
 
-    POST /api/diagram/preview  {"yaml_text", "line", "model"?, "view"?, "device"?, "site"?, "layer"?, "notation"?}
-    POST /api/focus/preview    {"yaml_text", "line"?, "focus"?, "hops"?, "model"?, "notation"?} (フォーカスプレビュー)
+    POST /api/diagram/preview  {"yaml_text", "line", "model"?, "view"?, "device"?, "site"?, "layer"?, "notation"?, "routing"?}
+    POST /api/focus/preview    {"yaml_text", "line"?, "focus"?, "hops"?, "model"?, "notation"?, "routing"?} (フォーカスプレビュー)
                                → preview.preview の結果 (JSON)
     GET  /api/health           → {"ok": true, "notation": …, "code": 起動したときのコードの印, "code_now": 今の印}
 
 127.0.0.1 だけで待ち受ける。notation は要求ごとに渡してもよい (ファイルの更新時刻で読み直す)。
---routing は線の引き方を、規約の layout.routing より優先して決める (規約を書き換えずに直交の配線を試す)。
+線の引き方は、要求の routing (straight・ortho・auto)、サーバーの --routing、規約の layout.routing の順に優先する
+(エディタの拡張は、パネルで選んだ値を要求に載せる)。
 --port 0 は空いているポートを選ぶ。起動したら 1 行目に「d2v のプレビュー: http://127.0.0.1:<ポート>/」を出す
 (エディタの拡張はこの行でポートを知る)。code と code_now が違えば、起動した後に d2v のコードが変わっている
 (拡張は自分で起動したサーバーなら起動し直す)。
@@ -43,6 +44,7 @@ def code_stamp() -> str:
 
 
 CODE = code_stamp()
+ROUTINGS = ("straight", "ortho", "auto")
 
 _CACHE: dict[str, tuple[float, dict]] = {}
 MAX_BODY = 16 * 1024 * 1024
@@ -61,7 +63,12 @@ def notation_at(path: str) -> dict:
 
 def handle(req: dict, default_notation: str | None, kind: str = "diagram", routing: str | None = None) -> tuple[int, dict]:
     """要求を処理する (サーバーなしで試験できるように分けた)。kind は diagram か focus。
-    routing があれば、規約の layout.routing の代わりに使う。"""
+    線の引き方は、要求の routing、引数の routing (サーバーの --routing)、規約の layout.routing の順に優先する。"""
+    want = req.get("routing")
+    if want:
+        if want not in ROUTINGS:
+            return 400, {"message": f"routing は {'・'.join(ROUTINGS)} のどれか: {want}"}
+        routing = str(want)
     npath = req.get("notation") or default_notation
     if not npath:
         return 400, {"message": "表記の規約 (notation.yaml) がありません。VS Code なら設定 d2v.notationPath に書く (サーバーの --notation か要求の notation でもよい)"}
@@ -132,8 +139,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m d2v.diagram.serve", description="構成図のプレビューの軽いサーバー")
     ap.add_argument("--notation", help="表記の規約 (notation.yaml)。要求ごとに渡すなら省ける")
     ap.add_argument("--port", type=int, default=8001, help="待ち受けるポート。0 なら空いているポート")
-    ap.add_argument("--routing", choices=["straight", "ortho", "auto"],
-                    help="線の引き方。規約の layout.routing より優先する (省くと規約のまま)")
+    ap.add_argument("--routing", choices=list(ROUTINGS),
+                    help="線の引き方。規約の layout.routing より優先する (省くと規約のまま)。要求の routing があればそちら")
     ap.add_argument("--exit-on-stdin-close", action="store_true",
                     help="標準入力が閉じたら止まる (起動したエディタの拡張が落ちてもサーバーを残さない)")
     a = ap.parse_args(argv)

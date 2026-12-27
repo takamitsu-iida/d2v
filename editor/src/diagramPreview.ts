@@ -183,6 +183,10 @@ export class DiagramPreviewPanel {
       model: ex.result?.model ?? undefined,
       notation: substitute(String(cfg().get("notationPath", "")), doc) || undefined,
     };
+    const routing = String(cfg().get("routing", "") || "");
+    if (routing) {
+      body.routing = routing;
+    }
     if (this.layer !== undefined) {
       body.layer = this.layer;
     }
@@ -238,7 +242,7 @@ export class DiagramPreviewPanel {
     this.deviceSite = res.device_site ?? {};
     this.setDiagnostics(doc, ex.result, ex.error);
     this.post({
-      type: "preview", data: res, pinned: !!this.pinned, layerChosen: this.layer,
+      type: "preview", data: res, pinned: !!this.pinned, layerChosen: this.layer, routing,
       expand: ex.used ? (ex.error ? `展開: ${ex.error}` : `展開: 型紙の拠点 ${Object.keys(ex.result?.expanded ?? {}).length}`) : "",
     });
   }
@@ -287,6 +291,11 @@ export class DiagramPreviewPanel {
         this.layer = m.value === "auto" ? undefined : String(m.value ?? "");
         this.schedule(true);
         break;
+      case "routing":        // 設定 d2v.routing に保存する (設定が変わると描き直す)
+        await cfg().update("routing", ["straight", "ortho", "auto"].includes(m.value) ? m.value : "",
+          vscode.ConfigurationTarget.Global);
+        this.schedule(true);
+        break;
       case "pin":
         this.pinned = m.value ? { view: m.view ?? null, device: m.device ?? null, site: m.site ?? null } : null;
         this.schedule(true);
@@ -313,6 +322,7 @@ export class DiagramPreviewPanel {
 <meta http-equiv="Content-Security-Policy" content="${csp}" /><link href="${css}" rel="stylesheet" /><title>d2v 構成図</title></head>
 <body><div id="toolbar"><span id="view"></span>
 <label>レイヤー <select id="layer"><option value="auto">カーソルに任せる</option><option value="">なし</option></select></label>
+<label>線 <select id="routing"><option value="">規約のまま</option><option value="straight">直線</option><option value="ortho">直交</option><option value="auto">auto</option></select></label>
 <label><input type="checkbox" id="pin" /> 図を固定</label><button id="refresh">再読込</button></div>
 <div id="status"></div><div id="diagram"><div class="hint">iida-network-model の YAML でカーソルを動かすと図が出ます。</div></div>
 <script nonce="${nonce}" src="${js}"></script></body></html>`;

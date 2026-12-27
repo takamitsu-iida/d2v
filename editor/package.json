@@ -106,6 +106,18 @@
           "maximum": 3,
           "description": "注目ノードから何ホップ先までをプレビューに含めるか（0 で指定ノードのみ）。"
         },
+        "d2v.routing": {
+          "type": "string",
+          "enum": ["", "straight", "ortho", "auto"],
+          "enumDescriptions": [
+            "規約のまま (表記の規約の layout.routing。無ければ直線)",
+            "直線 (機器から機器へ斜めの線)",
+            "直交 (縦と横だけの線。インタフェース名は機器の辺に並べる)",
+            "auto (図の機器が少なければ直交、多ければ直線)"
+          ],
+          "default": "",
+          "description": "プレビューの線の引き方。パネルの「線」で選ぶと、ここに保存される。"
+        },
         "d2v.follow": {
           "type": "boolean",
           "default": true,

@@ -6,6 +6,7 @@
   const hopsInput = document.getElementById("hops");
   const hopsVal = document.getElementById("hops-val");
   const followInput = document.getElementById("follow");
+  const routingSel = document.getElementById("routing");
   const refreshBtn = document.getElementById("refresh");
 
   // 直近の状態を復元（パネルが隠れて戻ってきたとき用）
@@ -22,6 +23,9 @@
     hopsVal.textContent = hopsInput.value;
     vscode.postMessage({ type: "setHops", hops: Number(hopsInput.value) });
   });
+  routingSel.addEventListener("change", () => {
+    vscode.postMessage({ type: "setRouting", routing: routingSel.value });
+  });
   followInput.addEventListener("change", () => {
     vscode.postMessage({ type: "setFollow", follow: followInput.checked });
   });
@@ -37,6 +41,9 @@
         if (typeof msg.hops === "number") {
           hopsInput.value = String(msg.hops);
           hopsVal.textContent = String(msg.hops);
+        }
+        if (typeof msg.routing === "string") {
+          routingSel.value = msg.routing;
         }
         break;
       case "status":

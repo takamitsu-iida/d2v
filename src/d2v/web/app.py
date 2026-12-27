@@ -274,6 +274,7 @@ class FocusPreviewRequest(BaseModel):
     line: int | None = Field(None, ge=1, description="カーソル行（1 始まり）")
     hops: int = Field(1, ge=0, le=5)
     notation: str | None = Field(None, description="表記の規約 notation.yaml のパス")
+    routing: str | None = Field(None, description="線の引き方 straight / ortho / auto")
 
 
 @app.post("/api/focus/preview")
@@ -284,7 +285,7 @@ def focus_preview(req: FocusPreviewRequest) -> dict:
     text = _read_yaml_source(req.source, req.example, req.yaml_text)
     _load_model_from_text(text)                      # モデルとして読めなければ 400
     code, body = dserve.handle({"yaml_text": text, "line": req.line, "focus": list(req.focus or []),
-                                "hops": req.hops, "notation": req.notation}, None, "focus")
+                                "hops": req.hops, "notation": req.notation, "routing": req.routing}, None, "focus")
     if code != 200:
         raise HTTPException(code, body.get("message"))
     return body
@@ -318,6 +319,7 @@ class DiagramPreviewRequest(BaseModel):
     site: str | None = None
     layer: str | None = None
     notation: str | None = None
+    routing: str | None = None
 
 
 @app.post("/api/diagram/preview")

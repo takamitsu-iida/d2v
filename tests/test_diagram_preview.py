@@ -166,3 +166,20 @@ def test_server_routing_overrides_notation():
     assert serve.handle(req, str(NPATH), "diagram", "straight")[1]["svg"] == a["svg"]
     f = serve.handle({"yaml_text": t, "line": ln, "hops": 1}, str(NPATH), "focus", "ortho")[1]
     assert 'class="port"' in f["svg"]
+
+
+def test_request_routing_overrides_server_and_notation():
+    """要求の routing (エディタのパネルで選んだ線の引き方) は、サーバーの --routing と規約より優先する。"""
+    t = (ROOT / "examples" / "sample_topology_medium.yaml").read_text(encoding="utf-8")
+    ln = next(i for i, s in enumerate(t.splitlines(), 1) if 'device-id: "srv-dist-01"' in s)
+    req = {"yaml_text": t, "line": ln, "view": "site"}
+    straight = serve.handle(req, str(NPATH))[1]["svg"]
+    ortho = serve.handle({**req, "routing": "ortho"}, str(NPATH))[1]["svg"]
+    assert 'class="port"' in ortho and 'class="port"' not in straight
+    assert serve.handle({**req, "routing": "straight"}, str(NPATH), "diagram", "ortho")[1]["svg"] == straight
+    assert serve.handle({**req, "routing": ""}, str(NPATH), "diagram", "ortho")[1]["svg"] == ortho   # 空はサーバーのまま
+    assert serve.handle({**req, "routing": "auto"}, str(NPATH))[1]["svg"] == ortho                  # 機器が少ないので直交
+    f = serve.handle({"yaml_text": t, "line": ln, "hops": 1, "routing": "ortho"}, str(NPATH), "focus")[1]
+    assert 'class="port"' in f["svg"]
+    code, body = serve.handle({**req, "routing": "curvy"}, str(NPATH))
+    assert code == 400 and "routing" in body["message"]

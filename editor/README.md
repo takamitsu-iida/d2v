@@ -38,6 +38,7 @@ npm run install-local       # d2v-editor.vsix を作って、ふだんの VS Cod
   `sites/site` → その拠点の図、`sites/site-type` → 構想の図、`sites` の region・circuit・overlay → 広域の図
 - 図の機器・拠点・拠点の型・回線をクリックすると、その定義の行へ移ります (型紙から作った機器は拠点の行へ)
 - レイヤーを選ぶ (カーソルに任せる / なし / l2・l3・routing・vrf:…)、「図を固定」でカーソルを動かしても図を変えない
+- 「線」で線の引き方を選ぶ (規約のまま / 直線 / 直交 / auto)。選んだ値は設定 `d2v.routing` に保存され、フォーカスプレビューと共通
 - 編集の途中で YAML が読めないときは前の図のまま
 
 ### サーバー
@@ -162,6 +163,7 @@ YAML ファイルを開いているときは、エディタ右上のタイトル
 |----------|--------|------|
 | `d2v.serverUrl` | `http://127.0.0.1:8000` | フルの d2v serve のベース URL (design lint) |
 | `d2v.hops` | `1` | 何ホップ先まで表示するか（0～3。0 で指定ノードのみ） |
+| `d2v.routing` | `""` | 線の引き方。空 (規約のまま)・`straight` (直線)・`ortho` (直交)・`auto` (図の機器が少なければ直交)。パネルの「線」で選ぶと保存される |
 | `d2v.follow` | `true` | カーソル追従の ON/OFF |
 | `d2v.debounceMs` | `250` | 更新までの待ち時間（ミリ秒） |
 | `d2v.pythonPath` | (空) | 構成図のサーバーを動かす Python (d2v を入れたもの)。空なら `.venv/bin/python`、無ければ `python3` |

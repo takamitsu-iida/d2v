@@ -45,6 +45,8 @@ class FocusPreviewPanel {
   private lastYamlText: string = "";
   /** 直前の API 呼び出し時の hops 設定。 */
   private lastHops: number = -1;
+  /** 直前の API 呼び出し時の線の引き方 (設定 d2v.routing)。 */
+  private lastRouting: string = "";
   /** 直前の API レスポンスの spans（ブロック行範囲＋focus_ids）。 */
   private lastSpans: FocusSpan[] = [];
   /** 直前の API 呼び出し時の focus（ソート済み join、スキップ判定用）。 */
@@ -92,6 +94,13 @@ class FocusPreviewPanel {
         await vscode.workspace
           .getConfiguration("d2v")
           .update("hops", Number(msg.hops), vscode.ConfigurationTarget.Global);
+        this.refreshFromActiveEditor();
+        break;
+      case "setRouting":
+        await vscode.workspace
+          .getConfiguration("d2v")
+          .update("routing", ["straight", "ortho", "auto"].includes(msg.routing) ? msg.routing : "",
+            vscode.ConfigurationTarget.Global);
         this.refreshFromActiveEditor();
         break;
       case "setFollow":
@@ -159,6 +168,7 @@ class FocusPreviewPanel {
     }
     const notation = substitute(String(cfg.get("notationPath", "")), editor.document) || undefined;
     const hops = Number(cfg.get("hops", 1));
+    const routing = String(cfg.get("routing", "") || "");
     const line = editor.selection.active.line + 1; // 1 始まり
     const yamlText = editor.document.getText();
 
@@ -167,6 +177,7 @@ class FocusPreviewPanel {
       this.lastYamlText !== "" &&
       yamlText === this.lastYamlText &&
       hops === this.lastHops &&
+      routing === this.lastRouting &&
       this.lastSpans.length > 0
     ) {
       // サーバーの resolve_focus と同じ 2 段階ロジック:
@@ -183,14 +194,14 @@ class FocusPreviewPanel {
       }
     }
 
-    this.post({ type: "loading", hops });
+    this.post({ type: "loading", hops, routing });
 
     let res: FocusPreviewResponse;
     try {
       const r = await fetch(`${serverUrl}/api/focus/preview`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ yaml_text: yamlText, line, hops, notation }),
+        body: JSON.stringify({ yaml_text: yamlText, line, hops, notation, routing: routing || undefined }),
       });
       if (!r.ok) {
         // 400 は表記の規約が無い・読めないなど (編集途中の YAML は 200 と message で返る)
@@ -231,6 +242,7 @@ class FocusPreviewPanel {
     this.lastFocus = [...res.focus].sort().join(",");
     this.lastYamlText = yamlText;
     this.lastHops = hops;
+    this.lastRouting = routing;
     serverUnreachableNotified = false;
     this.post({ type: "preview", data: res });
   }
@@ -270,6 +282,7 @@ class FocusPreviewPanel {
       <input type="range" id="hops" min="0" max="3" step="1" value="1" />
       <span id="hops-val">1</span>
     </label>
+    <label>線 <select id="routing"><option value="">規約のまま</option><option value="straight">直線</option><option value="ortho">直交</option><option value="auto">auto</option></select></label>
     <label><input type="checkbox" id="follow" checked /> 追従</label>
     <button id="refresh">再読込</button>
     <span id="status"></span>
