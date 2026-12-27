@@ -23,9 +23,6 @@ class ProgressEvent:
         message: 人間可読なメッセージ（任意）。
         iteration: 対象イテレーション/図のインデックス（0 起点、任意）。
         total: 全体数（イテレーション数・図の枚数など、任意）。
-        score: スコア（任意。構成図のジョブでは使わない）。
-        passed: 合格判定（任意）。
-        is_best: ベスト更新か（任意。構成図のジョブでは使わない）。
         extra: 追加データ（key/title/text/image など、stage 依存）。
     """
 
@@ -33,9 +30,6 @@ class ProgressEvent:
     message: str = ""
     iteration: int | None = None
     total: int | None = None
-    score: int | None = None
-    passed: bool | None = None
-    is_best: bool | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
 

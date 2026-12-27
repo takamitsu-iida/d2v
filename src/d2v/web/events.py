@@ -27,9 +27,6 @@ def event_to_dict(event: ProgressEvent) -> dict:
         "message": event.message,
         "iteration": event.iteration,
         "total": event.total,
-        "score": event.score,
-        "passed": event.passed,
-        "is_best": event.is_best,
         "extra": _sanitize(event.extra),
     }
 

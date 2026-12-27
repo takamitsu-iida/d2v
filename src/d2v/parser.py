@@ -1,4 +1,7 @@
-"""iida-network-model YAML をパースし、LLM プロンプト用の構造化テキストを生成する。"""
+"""iida-network-model YAML を読み、機器・リンク・拠点などのトポロジのモデルにする。
+
+構成図（d2v.diagram）・検証・差分・設計書・v2d がこのモデルを使う。
+"""
 
 from __future__ import annotations
 
