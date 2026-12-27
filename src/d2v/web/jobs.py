@@ -118,7 +118,6 @@ class Job:
                     "confidence": r.confidence,
                     "notes": r.notes,
                     "low_confidence_nodes": r.low_confidence_nodes,
-                    "metrics": r.metrics,
                     "has_rerender": r.rerender_image is not None,
                 }
         return data
@@ -268,7 +267,6 @@ class JobRegistry:
         *,
         image_bytes: bytes,
         image_filename: str,
-        truth_text: str | None = None,
         rerender: bool = False,
         notation: str | None = None,
         request_meta: dict,
@@ -279,12 +277,8 @@ class JobRegistry:
         ext = Path(image_filename).suffix.lower() or ".png"
         image_path = job.output_dir / f"input{ext}"
         image_path.write_bytes(image_bytes)
-        truth_path: Path | None = None
-        if truth_text and truth_text.strip():
-            truth_path = job.output_dir / "truth.yaml"
-            truth_path.write_text(truth_text, encoding="utf-8")
         self._executor.submit(
-            self._run_v2d, job, image_path, truth_path, rerender, notation
+            self._run_v2d, job, image_path, rerender, notation
         )
         return job
 
@@ -292,14 +286,13 @@ class JobRegistry:
         self,
         job: Job,
         image_path: Path,
-        truth_path: Path | None,
         rerender: bool,
         notation: str | None,
     ) -> None:
         job.state = JobState.RUNNING
         try:
             result = service.run_v2d_job(
-                image_path, job.output_dir, truth_path, rerender, notation,
+                image_path, job.output_dir, rerender, notation,
                 progress=job.add_event,
             )
             job.result = result

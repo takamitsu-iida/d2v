@@ -26,10 +26,10 @@
 
   <nav class="tabs" role="tablist">
     <button class="tab active" data-tab="d2v" role="tab">d2v: YAML → 図</button>
-    <button class="tab" data-tab="v2d" role="tab">v2d: 画像 → YAML</button>
     <button class="tab" data-tab="validate" role="tab">検証: design lint</button>
     <button class="tab" data-tab="diff" role="tab">diff: 差分</button>
     <button class="tab" data-tab="report" role="tab">設計書</button>
+    <button class="tab" data-tab="v2d" role="tab">おまけ: 画像 → YAML</button>
   </nav>
 
   <main>
@@ -167,12 +167,9 @@
 
             <fieldset>
               <legend>オプション</legend>
-              <label class="checkbox"><input type="checkbox" id="v2d-rerender" /> 構成図に描き直す（往復。描き直しに LLM は使わない）</label>
+              <label class="checkbox"><input type="checkbox" id="v2d-rerender" /> 構成図に描き直す（元の画像と見比べる用。描き直しに LLM は使わない）</label>
               <label>描き直しに使う表記の規約のパス（空ならサーバーの設定）
                 <input type="text" id="v2d-notation" placeholder="/path/to/notation.yaml" />
-              </label>
-              <label>正解 YAML（任意・精度計測用）
-                <textarea id="v2d-truth" rows="6" placeholder="正解の iida-network-model YAML を貼り付け（省略可）"></textarea>
               </label>
             </fieldset>
 
@@ -193,13 +190,11 @@
             <div class="detail-tabs" id="v2d-detail-tabs">
               <button class="vdtab active" data-v="yaml">YAML</button>
               <button class="vdtab" data-v="notes">所見</button>
-              <button class="vdtab" data-v="metrics" hidden>精度</button>
               <button class="vdtab" data-v="compare">元画像/再描画</button>
             </div>
 
             <pre id="v2d-yaml" class="code"></pre>
             <div id="v2d-notes" hidden></div>
-            <div id="v2d-metrics" hidden></div>
             <div id="v2d-compare" hidden>
               <div class="compare-grid">
                 <figure><figcaption>元画像</figcaption><img id="v2d-original" alt="元画像" /></figure>
@@ -211,7 +206,7 @@
             <button type="button" id="v2d-to-d2v" class="primary secondary" hidden>この YAML で d2v 図を生成 →</button>
           </div>
 
-          <p class="placeholder" id="v2d-idle">画像を選択し、「画像から YAML を抽出」を押してください。</p>
+          <p class="placeholder" id="v2d-idle">画像を選択し、「画像から YAML を抽出」を押してください。すでにある図から YAML の下書きを起こす、おまけの機能です。読み落としや読み違いがあるので、出てきた YAML は見直してください。</p>
         </div>
       </div>
     </section>

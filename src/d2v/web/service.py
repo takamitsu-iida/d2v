@@ -106,7 +106,6 @@ class V2DJobResult:
     confidence: float
     notes: list[str] = field(default_factory=list)
     low_confidence_nodes: list[dict] = field(default_factory=list)
-    metrics: dict | None = None
     rerender_image: Path | None = None
 
 
@@ -236,23 +235,20 @@ def _safe(key: str) -> str:
 def run_v2d_job(
     image_path: Path,
     output_dir: Path,
-    truth_path: Path | None = None,
     rerender: bool = False,
     notation: str | Path | None = None,
     progress: ProgressCallback | None = None,
 ) -> V2DJobResult:
-    """画像から iida-network-model YAML を抽出し、任意で精度計測・再描画する。
+    """画像から iida-network-model YAML を抽出し、任意で構成図に描き直す。
 
     Args:
         image_path: 入力画像。
         output_dir: 出力ディレクトリ（ジョブ専用）。
-        truth_path: 正解 YAML（指定すると精度計測）。
         rerender: True なら構成図 (d2v.diagram) で描き直す（LLM なし）。
         notation: 描き直しに使う表記の規約。None なら設定 D2V_NOTATION_PATH。
         progress: 進捗コールバック。
     """
     # 画像処理系は遅延インポート（v2d 実行時のみ読み込む）
-    from d2v.v2d import evaluate as v2d_evaluate
     from d2v.v2d import pipeline as v2d_pipeline
 
     # ── 抽出 → 補正 → YAML 化 ────────────────────────────────────
@@ -274,32 +270,11 @@ def run_v2d_job(
         if n.confidence < 0.7
     ]
 
-    # ── 精度計測（正解 YAML があれば） ───────────────────────────
-    metrics: dict | None = None
-    if truth_path is not None:
-        emit(progress, ProgressEvent(stage="v2d_metrics_start", message="精度を計測中..."))
-        m = v2d_evaluate.evaluate_files(result.yaml_path, truth_path)
-        metrics = {
-            "nodes": {"precision": m.nodes.precision, "recall": m.nodes.recall, "f1": m.nodes.f1},
-            "edges": {"precision": m.edges.precision, "recall": m.edges.recall, "f1": m.edges.f1},
-            "device_type_accuracy": m.device_type_accuracy,
-            "zone_accuracy": m.zone_accuracy,
-            "loopback_accuracy": m.loopback_accuracy,
-            "matched_nodes": m.matched_nodes,
-            "truth_nodes": m.truth_nodes,
-            "pred_nodes": m.pred_nodes,
-            "truth_edges": m.truth_edges,
-            "pred_edges": m.pred_edges,
-        }
-        emit(progress, ProgressEvent(
-            stage="v2d_metrics", message="精度計測完了", extra=metrics
-        ))
-
     # ── 再描画（d2v 往復） ────────────────────────────────────────
     rerender_image: Path | None = None
     if rerender:
         emit(progress, ProgressEvent(stage="v2d_rerender_start", message="d2v で再描画中..."))
-        rerender_image = v2d_evaluate.rerender_with_d2v(
+        rerender_image = v2d_pipeline.rerender_with_d2v(
             result.yaml_path, output_dir / "rerender", notation=notation
         )
         emit(progress, ProgressEvent(
@@ -319,7 +294,6 @@ def run_v2d_job(
         confidence=result.confidence,
         notes=list(result.diagram.notes),
         low_confidence_nodes=low_conf,
-        metrics=metrics,
         rerender_image=rerender_image,
     )
 

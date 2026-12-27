@@ -11,7 +11,7 @@ d2v には次の機能があります。
 | **validate** | トポロジ YAML → 設計上の問題の一覧 | `--explain` のときだけ |
 | **diff** | 2 つのトポロジ YAML → 構造の差分・差分図・影響範囲 | `--summarize` のときだけ |
 | **report** | トポロジ YAML → 設計書（Markdown / JSON） | 使わない |
-| **v2d** | 構成図の画像 → トポロジ YAML | 使う（画像の読み取り） |
+| **v2d**（おまけ） | 構成図の画像 → トポロジ YAML の下書き | 使う（画像の読み取り） |
 | **Web GUI** | 上の機能をブラウザから実行 | 機能による |
 | **エディタの拡張**（`editor/`） | VS Code で編集中の YAML → プレビュー | 使わない |
 
@@ -95,7 +95,6 @@ src/d2v/
 │   ├── extractor.py        ← vision LLM で画像 → 中間表現
 │   ├── refine.py           ← 抽出の結果の整合を直す
 │   ├── converter.py        ← 中間表現 → iida-network-model
-│   ├── evaluate.py         ← 精度の計測・d2v での描き直し
 │   └── pipeline.py         ← 一連の流れ
 └── web/                    ← ブラウザの GUI
     ├── app.py              ← FastAPI のルーティングと入力の検証
@@ -284,7 +283,7 @@ flowchart TD
   | `single` | それ以外 | 1 枚 |
 
   図は `<出力先>/<入力の名前>_<図の key>.svg` に書く。結果は `D2VJobResult`（`DiagramOutput` のリスト。図ごとに SVG のパス・物差し・注意）。
-- **`run_v2d_job(…)`**: 画像から YAML を抽出し、求められれば精度の計測と描き直しをする。
+- **`run_v2d_job(…)`**: 画像から YAML を抽出し、求められれば構成図に描き直す。
 - **`ValidateHandler` / `DiffHandler` / `LintHandler` / `ReportHandler`**: Web の API から呼ぶ、検証・差分・lint・設計書の処理。
 
 進捗は `progress.ProgressEvent` を `emit` します。段階は `topology`（読んだ）、`plan`（何枚描くか）、`diagram_start`・`diagram_done`（図ごと）、`job_done` です。CLI は `rich` の表示に、Web は SSE に流します。
@@ -346,14 +345,14 @@ flowchart TD
 
 `extract(model, title)` が `TopologyModel` から設計書のデータ（概要、ゾーン、機器の台帳、インタフェース、物理の接続、LAG・VLAN・サブネット、ゾーンの間の接続の表）を作り、`to_markdown(data, sections)` か `to_json(data)` で書き出します。
 
-## `v2d/` — 画像 → YAML
+## `v2d/` — 画像 → YAML（おまけ）
 
-構成図の画像から `iida-network-model` の YAML を作ります。読み取りにはマルチモーダルの LLM を使います。
+構成図の画像から `iida-network-model` の YAML の下書きを作ります。読み取りにはマルチモーダルの LLM を使います。すでにある図を YAML に移すときの補助で、精度は求めていません（精度を測る仕組みは持ちません）。
 
 ```mermaid
 flowchart LR
     I[画像] --> P[preprocess<br/>検証と正規化] --> E[extractor<br/>vision LLM] --> R[refine<br/>整合を直す] --> C[converter<br/>YAML にする] --> Y[YAML とサイドカー]
-    Y -.-> V[evaluate<br/>精度の計測・描き直し]
+    Y -.-> V[rerender_with_d2v<br/>構成図に描き直す]
 ```
 
 - **`preprocess.py`**: 画像の検証（拡張子・存在・壊れていないか）と正規化（向きの補正、RGB 化、最大の辺を `v2d_max_image_dim` に縮める、base64 のデータ URL にする）。
@@ -361,8 +360,7 @@ flowchart LR
 - **`extractor.py`**: `prompts/v2d-extract.md` で vision LLM を呼び、JSON を取り出して検証する。
 - **`refine.py`**: 同じホスト名の統合、定義の無い参照の除去、自己ループと重複の線の除去、クラスタからのゾーンの補完、孤立したノードの検出。直した内容は `RefineReport` に残す。
 - **`converter.py`**: 中間表現を `iida-network-model` の辞書と YAML にする。
-- **`evaluate.py`**: 正解の YAML との一致（ノードと線の適合率・再現率・F1、種類・ゾーンの一致率）を測る。`rerender_with_d2v()` は、抽出した YAML を `service.run_d2v_job()` で描き直す（LLM は使わない）。
-- **`pipeline.py`**: 上を順に実行する `run(image_path, output_dir)`。成果物は `<名前>.yaml` と `<名前>.v2d.json`（確信度・所見・直した内容）。
+- **`pipeline.py`**: 上を順に実行する `run(image_path, output_dir)`。成果物は `<名前>.yaml` と `<名前>.v2d.json`（確信度・所見・直した内容）。`rerender_with_d2v()` は、抽出した YAML を `service.run_d2v_job()` で描き直す（元の画像と見比べる用。LLM は使わない）。
 
 ## `llm/` — LLM のプロバイダー
 
@@ -433,7 +431,7 @@ uv run --extra llm --extra dev --extra web pytest -q
 | `test_validator.py` | 検証のルール、ポリシー、`explain` |
 | `test_docgen.py` | 設計書の各節 |
 | `test_edit_assist.py` | カーソルの行から機器を決める |
-| `test_v2d_*.py` | v2d の前処理・抽出・整合の補正・変換・精度の計測 |
+| `test_v2d_*.py` | v2d の前処理・抽出・整合の補正・変換 |
 | `test_web_api.py` | Web の API。ジョブの作成と状態、成果物、不正な入力の拒否 |
 
 テスト用の表記の規約は `tests/fixtures/notation.yaml` です。社内標準の正本は configbrain2 の `docs/diagram/notation.yaml` にあります。

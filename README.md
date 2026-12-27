@@ -4,10 +4,7 @@ YANGモデル（`iida-network-model`）に準拠したネットワークトポ�
 
 構成図は**決定論のレイアウト**（`d2v.diagram`）で描きます。同じ入力からは同じ図が出ます。LLM と Graphviz は使いません。色・形・線の種類は表記の規約（`notation.yaml`）に従い、d2v のコードには持ちません。
 
-逆方向の **v2d（vision-to-diagram）** も同梱しており、構成図の**画像**から YANGモデル
-（`iida-network-model`）に準拠したYAMLファイルを生成できます（[v2d のセクション](#v2d--画像からトポロジ-yaml-を生成vision-to-diagram)を参照。こちらは LLM を使います）。
-
-さらに、ネットワーク設計を進めるための 3 つのツールを同梱しています。
+ネットワーク設計を進めるための 3 つのツールも同梱しています。
 
 - **validate（セマンティック検証 / design lint）**: スキーマ検証を超えて、宙ぶらりんリンク・重複・IP 整合・単一障害点（SPOF）・冗長性・ゾーンポリシーなど**設計そのものの妥当性**を検査します（[validate のセクション](#validate--セマンティック検証design-lint)）。
 
@@ -15,7 +12,9 @@ YANGモデル（`iida-network-model`）に準拠したネットワークトポ�
 
 - **report（設計書生成）**: トポロジ YAML から**Markdown / JSON 形式の設計書**を生成します。ネットワーク概要・ゾーン構成・デバイス台帳・IF 一覧・物理接続・LAG/VLAN/サブネット・ゾーン間接続マトリクスを一括出力します（[report のセクション](#report--設計書生成)）。
 
-これらの検出・算出・作図はすべて**決定論的（LLM 非依存）**です。LLM を使うのは、v2d の画像の読み取りと、validate の理由付け（`--explain`）・diff の要約（`--summarize`）だけです。
+これらの検出・算出・作図はすべて**決定論的（LLM 非依存）**です。LLM を使うのは、validate の理由付け（`--explain`）・diff の要約（`--summarize`）と、おまけの v2d だけです。
+
+> **おまけ: v2d（画像 → YAML）** 　すでにある構成図の画像を LLM に読ませて、YAML の下書きを起こす機能も入っています。精度は求めていない補助の機能です（[おまけ: v2d](#おまけ-v2d--構成図の画像から-yaml-の下書きを起こす)）。
 
 ```
 YAML (iida-network-model)          notation.yaml (表記の規約)
@@ -292,7 +291,7 @@ d2v/
 │   │   ├── jobs.py                ← 非同期ジョブ管理・SSE 進捗
 │   │   ├── events.py              ← ジョブ状態・イベントのシリアライズ
 │   │   └── static/                ← SPA（index.html / app.js / style.css）
-│   └── v2d/                       ← vision-to-diagram（画像 → YAML）
+│   └── v2d/                       ← おまけ: 画像 → YAML の下書き
 ├── prompts/
 │   ├── v2d-extract.md             ← 画像 → 中間表現 抽出プロンプト
 │   ├── design-lint.md             ← validate の理由・修正案（--explain）プロンプト
@@ -329,152 +328,6 @@ d = render(model, notation=load_notation("notation.yaml"), site="HQ",
            overlay={"hq-core-01": {"status": ["warn"], "note": "WARN 2 件"}}, positions=saved, routing="auto")
 d.svg, d.positions, d.metrics, d.warnings
 ```
-
-## v2d — 画像からトポロジ YAML を生成（vision-to-diagram）
-
-d2v の逆変換です。ネットワーク構成図の**画像（PNG / JPEG）**をマルチモーダル LLM で解析し、
-`iida-network-model` YAML を生成します。出力は d2v の入力と同一スキーマなので、
-**画像 → v2d → YAML → d2v → 図** の往復ループが可能です。
-
-```
-構成図画像 (PNG/JPEG)
-        │
-        ▼
-   preprocess.py    ← 向き補正・RGB化・リサイズ・データURL化
-        │
-        ▼
-   extractor.py     ← vision LLM で中間表現（ノード/エッジ/ゾーン）を抽出
-        │
-        ▼
-   refine.py        ← 重複マージ・不整合エッジ除去・zone 補完
-        │
-        ▼
-   converter.py     ← iida-network-model YAML へ変換
-        │
-        ▼
-   evaluate.py      ← 正解との一致率計測 / 構成図に描き直す
-```
-
-<br>
-
-### 使い方
-
-```bash
-# 画像からトポロジ YAML を生成
-python main.py v2d --input diagram.png
-
-# 出力先を指定
-python main.py v2d -i diagram.png -o output/v2d
-
-# 正解 YAML を指定して抽出精度を計測
-python main.py v2d -i diagram.png -t examples/sample_topology_small.yaml
-
-# 生成した YAML を構成図 (SVG) に描き直し、往復を閉じる
-python main.py v2d -i diagram.png --rerender
-```
-
-```
-オプション:
-  -i, --input IMAGE       入力画像ファイル（PNG / JPEG・必須）
-  -o, --output-dir DIR    出力ディレクトリ（デフォルト: output/v2d）
-  -t, --truth YAML        正解トポロジ YAML（指定すると抽出精度を計測）
-      --rerender          生成 YAML を構成図 (SVG) に描き直す（描き直しに LLM は使わない）
-      --notation YAML     描き直しに使う表記の規約（省くと .env の D2V_NOTATION_PATH）
-```
-
-> v2d は画像入力に対応した LLM が必要です（例: Azure OpenAI gpt-4o / gpt-5.x）。
-> `.env` の `LLM_PROVIDER` を vision 対応プロバイダーに設定してください。
-
-<br>
-
-### 出力ファイル
-
-```
-output/v2d/
-├── <stem>.yaml         ← 抽出した iida-network-model YAML（d2v で再描画可能）
-└── <stem>.v2d.json     ← サイドカー（確信度・所見・補正内容・カウント）
-```
-
-サイドカー JSON には、総合確信度・ノード/エッジ/ゾーン数・d2v での再パース結果カウント・
-整合性補正の内容（マージ/除去）・読み取れなかった箇所の所見・低確信度ノードが記録されます。
-
-### 入力サンプル
-
-[`images/sample_topology_small.png`](images/sample_topology_small.png)（d2v が描いた小規模の図を PNG にしたもの）を v2d の入力に使えます（往復テスト）。
-
-```bash
-python main.py v2d -i images/sample_topology_small.png \
-  -t examples/sample_topology_small.yaml --rerender
-```
-
-<br>
-
-### 対応範囲と制約
-
-**対応**: 矩形ノード＋直線/直交コネクタで描かれた構成図（draw.io / PowerPoint 書き出し /
-Graphviz 由来 / d2v 出力）。ホスト名・IP・ポート名・ゾーン枠を持つもの。目安 30 ノード以下。
-
-**制約・非対応**:
-- 手描き・写真撮影で歪みや傾きが大きい画像
-- 曲線が多用され交差が激しい「蜘蛛の巣」状の配線
-- テキストを持たずアイコンだけのノード
-- 50 ノード超の大規模図
-- 幅 800px 未満（文字認識精度が低下。1200px 以上を推奨）
-
-**既知の限界**: 微小な文字（loopback IP など）は誤読することがあります。読み取れない値は
-捏造せず省略し、サイドカーの所見に記録します。構造（ノード・エッジ）は高精度で、
-評価では **ノード F1 = 1.00 / エッジ F1 ≥ 0.83** を達成しています。
-
-<br>
-
-### PowerPoint で描く際のガイドライン
-
-draw.io や PowerPoint で図を描いて v2d に渡す場合、以下のルールを守ると認識精度が上がります。
-
-#### ノード（機器の箱）
-
-| ルール | ポイント |
-|---|---|
-| **1 箱 = 1 機器**、箱をはっきり閉じる | 箱の外縁が曖昧だとノードと認識されない |
-| ホスト名を箱の中に書く | `hostname` フィールドの主ソース |
-| 機器種別がわかる語をホスト名に含める | `rtr`, `sw`, `fw`, `srv`, `lb` → device_type 自動判定 |
-| 管理 IP (loopback) を箱内に書く場合は `/32` 付きで | `loopback: 10.0.0.1/32` として抽出される |
-| ポート横の IP は「ポート名 → IP」の順で箱の外に書く | `interfaces[].ip_address` として抽出される |
-
-機器アイコン（絵文字）を使う場合の対応表：
-
-| 絵文字 | device_type |
-|---|---|
-| 🌐 | router |
-| 🔀 🔌 | switch（L3 / L2） |
-| 🧱 | firewall |
-| 💻 | server / host |
-
-#### エッジ（線）
-
-| ルール | ポイント |
-|---|---|
-| 線の**両端**にポート名（`Gi0/1` 等）を書く | `source_port` / `target_port` に対応 |
-| セグメント IP は線の**中央**に書く | `segment: 10.1.0.0/30` として抽出される |
-| 外部・境界への接続は**破線**にする | 境界スタブとして扱われ `style: dashed` になる |
-| 線を交差させない／折れ曲がりを少なくする | 交差するとどの線がどのノードにつながるか誤認されやすい |
-
-#### ゾーン（クラスタ枠）
-
-| ルール | ポイント |
-|---|---|
-| 背景色付きの**閉じた矩形**で機器をまとめる | クラスタ認識の主な手がかり |
-| 枠の**見出し**（上端または左上）にゾーン名を書く | `clusters[].label` として抽出される |
-| 枠と機器の箱の間に余白を取る | 機器がゾーン外と誤認されるのを防ぐ |
-
-#### 全体
-
-- **フォント 12pt 以上**、背景は白か薄い単色にする（画像は長辺 2048px に縮小される）
-- ラベルを重ねない（ポート名とセグメント IP が混同される）
-- 凡例・説明テキストは図から離す（notes 扱いになり誤認の原因になることがある）
-- **優先度の高い最低限**: ①箱にホスト名（種別を含む語）②線中央にセグメント IP③ゾーンは背景色付き矩形＋見出し名
-
-<br><br>
 
 ## validate — セマンティック検証（design lint）
 
@@ -619,7 +472,7 @@ python main.py report -i examples/sample_topology_large.yaml -o design.md
 ## ブラウザ GUI（Web UI）
 
 CLI に加えて、ブラウザ上でパラメータを指定し結果を確認できる Web GUI を同梱しています。
-d2v（YAML → 図）・v2d（画像 → YAML）・validate（検証）・diff（差分）・report（設計書）のいずれも GUI から
+d2v（YAML → 図）・validate（検証）・diff（差分）・report（設計書）と、おまけの v2d（画像 → YAML）を GUI から
 実行できます。CLI は従来どおり利用できます（GUI はもう 1 つのフロントエンドとして追加されたものです）。
 
 <br>
@@ -663,8 +516,7 @@ VSCodeで表示する場合は 「表示→ブラウザー」 です。
   指定して描きます。完了後に図（SVG）と物差し（交差・重なりなど）・注意をタブで確認し、
   SVG をダウンロードできます。分割したときは複数の図をタブで切り替えられます。
 - **v2d タブ**: 画像をドラッグ&ドロップ（またはファイル選択）してアップロードし、
-  抽出した YAML・確信度・所見を表示。正解 YAML を指定すると精度（ノード/エッジ F1 ほか）を
-  表形式で表示し、「構成図に描き直す」を有効にすると、描き直した図を元画像と並べて比較できます。
+  抽出した YAML・確信度・所見を表示。「構成図に描き直す」を有効にすると、描き直した図を元画像と並べて見比べられます（おまけの機能。精度は求めていません）。
 - **検証タブ（design lint）**: サンプル選択 / YAML 貼り付けからセマンティック検証を実行し、
   重大度別に色分けした issue 一覧（ルール/内容/対象）を表示。`strict` と `--explain`（理由・修正案）に対応。
 - **diff タブ**: 変更前 / 変更後の YAML（サンプルまたは貼り付け）を比較し、構造差分（追加/削除/変更）と
@@ -694,13 +546,12 @@ VSCodeで表示する場合は 「表示→ブラウザー」 です。
 
 **v2d（画像 → YAML）**
 
-1. ヘッダの「**v2d: 画像 → YAML**」タブを開きます。
+1. ヘッダの「**おまけ: 画像 → YAML**」タブを開きます。
 2. 構成図の画像（PNG / JPEG）を点線枠へドラッグ&ドロップ、またはファイル選択します。
 3. 必要に応じてオプションを設定します。
-   - **正解 YAML**（任意）: 貼り付けると抽出精度（ノード/エッジ F1 ほか）を計測します。
    - **構成図に描き直す**: 抽出した YAML を構成図に描き直し、元画像と並べて比較します（描き直しに LLM は使いません）。
 4. 「**▶ 画像から YAML を抽出**」を押すと、抽出サマリ（ノード/エッジ/ゾーン/確信度）が表示されます。
-5. **YAML / 所見 / 精度 / 元画像・再描画** のタブで結果を確認し、YAML・サイドカー JSON を
+5. **YAML / 所見 / 元画像・再描画** のタブで結果を確認し、YAML・サイドカー JSON を
    ダウンロードできます。「**この YAML で d2v 図を生成 →**」で d2v タブへ連携できます。
 
 **設計書（report）**
@@ -835,6 +686,36 @@ topology YAML を開いた状態で、以下のいずれかでプレビューを
 - **スニペット**: `d2v-device` / `d2v-interface` / `d2v-connection` でテンプレートを展開。
 
 詳細は [editor/README.md](editor/README.md) を参照してください。
+
+<br><br>
+
+## おまけ: v2d — 構成図の画像から YAML の下書きを起こす
+
+すでに描かれている構成図の**画像（PNG / JPEG）**を、画像を読める LLM に読ませて、`iida-network-model` の YAML を起こします。d2v の逆向きの機能です。
+
+**これはおまけの機能です。** 既存の図を YAML に移すときの最初の下書きを作るためのもので、精度は求めていません。機器や線の読み落とし・読み違いは起こります。出てきた YAML は必ず人が見て直してください。
+
+```bash
+# 画像から YAML を起こす（output/v2d/ に <名前>.yaml と <名前>.v2d.json）
+python main.py v2d -i diagram.png
+
+# 起こした YAML を構成図 (SVG) に描き直す（元の画像と見比べる用。描き直しに LLM は使わない）
+python main.py v2d -i diagram.png --rerender
+```
+
+```
+オプション:
+  -i, --input IMAGE       入力画像ファイル（PNG / JPEG・必須）
+  -o, --output-dir DIR    出力ディレクトリ（デフォルト: output/v2d）
+      --rerender          起こした YAML を構成図 (SVG) に描き直す
+      --notation YAML     描き直しに使う表記の規約（省くと .env の D2V_NOTATION_PATH）
+```
+
+- **要るもの**: 画像を読める LLM（`.env` の `LLM_PROVIDER` と API キー）。
+- **出力**: `<名前>.yaml`（そのまま d2v で描ける）と、`<名前>.v2d.json`（LLM の確信度、読み取れなかった箇所の所見、自動で直した内容）。
+- **向いている図**: 四角い箱と直線・直交の線で描いた、文字のある図。目安は 30 台まで、幅 1200px 以上。手描き、写真、線が激しく交わる図、アイコンだけの図は苦手です。
+- **読みやすくするコツ**: 箱の中にホスト名を書く。線の両端にポート名を書く。ゾーンは色付きの四角で囲んで見出しを付ける。文字は 12pt 以上にする。
+- **試す**: [`images/sample_topology_small.png`](images/sample_topology_small.png)（d2v が描いた図を PNG にしたもの）を入力に使えます。
 
 <br><br>
 

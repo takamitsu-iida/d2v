@@ -286,16 +286,9 @@ def run_v2d(argv: list[str]) -> None:
         help="出力ディレクトリ（デフォルト: output/v2d）",
     )
     ap.add_argument(
-        "--truth", "-t",
-        type=Path,
-        default=None,
-        metavar="YAML",
-        help="正解トポロジ YAML（指定すると抽出精度を計測する）",
-    )
-    ap.add_argument(
         "--rerender",
         action="store_true",
-        help="生成した YAML を構成図 (SVG) に描き直し、往復を閉じる（描き直しに LLM は使わない）",
+        help="生成した YAML を構成図 (SVG) に描き直す（元の画像と見比べる用。描き直しに LLM は使わない）",
     )
     ap.add_argument(
         "--notation",
@@ -307,7 +300,6 @@ def run_v2d(argv: list[str]) -> None:
     args = ap.parse_args(argv)
 
     # 遅延インポート（画像処理系の依存を v2d 実行時のみ読み込む）
-    from d2v.v2d import evaluate as v2d_evaluate
     from d2v.v2d import pipeline as v2d_pipeline
     from d2v.v2d.extractor import ExtractionError
     from d2v.v2d.preprocess import ImagePreprocessError
@@ -315,9 +307,7 @@ def run_v2d(argv: list[str]) -> None:
     console.print(Panel(
         f"入力画像         : [bold cyan]{args.input}[/bold cyan]\n"
         f"出力ディレクトリ : [bold cyan]{args.output_dir}[/bold cyan]\n"
-        f"精度計測         : "
-        + (f"[bold cyan]{args.truth}[/bold cyan]" if args.truth else "[dim]なし[/dim]")
-        + "\n再描画           : "
+        "再描画           : "
         + ("[bold cyan]あり[/bold cyan]" if args.rerender else "[dim]なし[/dim]"),
         title="[bold blue]v2d  画像 → トポロジ YAML 変換[/bold blue]",
         expand=False,
@@ -357,17 +347,11 @@ def run_v2d(argv: list[str]) -> None:
     for note in result.diagram.notes[:8]:
         console.print(f"  [dim]· {note}[/dim]")
 
-    # ── 精度計測（正解 YAML があれば） ───────────────────────────
-    if args.truth:
-        console.print(Rule("[bold]Step 2  抽出精度の計測[/bold]"))
-        metrics = v2d_evaluate.evaluate_files(result.yaml_path, args.truth)
-        console.print(metrics.summary())
-
     # ── 再描画（d2v 往復） ────────────────────────────────────────
     if args.rerender:
-        console.print(Rule("[bold]Step 3  構成図に描き直す（往復）[/bold]"))
+        console.print(Rule("[bold]Step 2  構成図に描き直す[/bold]"))
         try:
-            image = v2d_evaluate.rerender_with_d2v(
+            image = v2d_pipeline.rerender_with_d2v(
                 result.yaml_path,
                 args.output_dir / "rerender",
                 notation=args.notation,

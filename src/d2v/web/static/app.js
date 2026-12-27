@@ -492,8 +492,6 @@ async function submitV2dJob(ev) {
     fd.append("rerender", document.getElementById("v2d-rerender").checked);
     const v2dNotation = document.getElementById("v2d-notation").value.trim();
     if (v2dNotation) fd.append("notation", v2dNotation);
-    const truth = document.getElementById("v2d-truth").value;
-    if (truth.trim()) fd.append("truth", truth);
 
     const res = await fetch("/api/v2d/jobs", { method: "POST", body: fd });
     if (!res.ok) {
@@ -534,8 +532,6 @@ function startV2dProgress(jobId) {
   const stages = {
     v2d_extract: (d) => v2dLog("● " + d.message),
     v2d_extracted: (d) => v2dLog(`● 抽出完了: ノード ${d.extra.nodes} / エッジ ${d.extra.edges} / ゾーン ${d.extra.clusters}（確信度 ${d.extra.confidence.toFixed(2)}）`),
-    v2d_metrics_start: (d) => v2dLog("● " + d.message),
-    v2d_metrics: () => v2dLog("● 精度計測完了"),
     v2d_rerender_start: (d) => v2dLog("● " + d.message),
     v2d_rerender: (d) => v2dLog("● 描き直し完了"),
     job_done: () => v2dLog("● ジョブ完了"),
@@ -581,15 +577,6 @@ async function loadV2dResults(jobId) {
     (notes ? `<p><strong>所見:</strong></p><ul>${notes}</ul>` : "<p>所見なし</p>") +
     (lowConf ? `<p><strong>低確信度ノード:</strong></p><ul>${lowConf}</ul>` : "");
 
-  // 精度
-  const metricsTab = document.querySelector('.vdtab[data-v="metrics"]');
-  if (v.metrics) {
-    metricsTab.hidden = false;
-    document.getElementById("v2d-metrics").innerHTML = renderMetrics(v.metrics);
-  } else {
-    metricsTab.hidden = true;
-  }
-
   // 元画像 / 再描画
   document.getElementById("v2d-original").src = `/api/jobs/${jobId}/v2d/original?t=${Date.now()}`;
   const rrFig = document.getElementById("v2d-rerender-fig");
@@ -614,24 +601,9 @@ async function loadV2dResults(jobId) {
   applyV2dDetail();
 }
 
-function renderMetrics(m) {
-  const f = (x) => (x ?? 0).toFixed(2);
-  return (
-    `<table class="metrics"><tbody>` +
-    `<tr><th>ノード</th><td>P=${f(m.nodes.precision)} R=${f(m.nodes.recall)} <strong>F1=${f(m.nodes.f1)}</strong></td><td>${m.pred_nodes} 検出 / 正解 ${m.truth_nodes}</td></tr>` +
-    `<tr><th>エッジ</th><td>P=${f(m.edges.precision)} R=${f(m.edges.recall)} <strong>F1=${f(m.edges.f1)}</strong></td><td>${m.pred_edges} 検出 / 正解 ${m.truth_edges}</td></tr>` +
-    `<tr><th>種別一致</th><td colspan="2">${f(m.device_type_accuracy)}</td></tr>` +
-    `<tr><th>ゾーン一致</th><td colspan="2">${f(m.zone_accuracy)}</td></tr>` +
-    `<tr><th>loopback一致</th><td colspan="2">${f(m.loopback_accuracy)}</td></tr>` +
-    `<tr><th>マッチノード</th><td colspan="2">${m.matched_nodes}</td></tr>` +
-    `</tbody></table>`
-  );
-}
-
 function applyV2dDetail() {
   document.getElementById("v2d-yaml").hidden = V2D_DETAIL !== "yaml";
   document.getElementById("v2d-notes").hidden = V2D_DETAIL !== "notes";
-  document.getElementById("v2d-metrics").hidden = V2D_DETAIL !== "metrics";
   document.getElementById("v2d-compare").hidden = V2D_DETAIL !== "compare";
 }
 

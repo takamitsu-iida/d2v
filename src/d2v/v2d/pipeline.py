@@ -113,3 +113,23 @@ def run(
         cluster_count=len(refined.clusters),
         confidence=refined.confidence,
     )
+
+
+def rerender_with_d2v(
+    yaml_path: str | Path,
+    output_dir: str | Path,
+    notation: str | Path | None = None,
+    routing: str | None = None,
+) -> Path:
+    """v2d が出した YAML を構成図 (d2v.diagram。LLM なし) で描き直す。元の画像と見比べるための補助。
+
+    Returns:
+        描いた SVG の Path（分割されたときは 1 枚目）。
+    """
+    from d2v.web import service
+
+    result = service.run_d2v_job(service.D2VParams(
+        input_path=Path(yaml_path), output_dir=Path(output_dir), notation=Path(notation) if notation else None,
+        routing=routing, no_split=True,
+    ))
+    return result.outputs[0].final_image

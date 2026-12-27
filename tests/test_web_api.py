@@ -49,7 +49,7 @@ def _wait_state(job_id: str, timeout: float = 5.0) -> dict:
 
 def _fake_v2d():
     """フェイクの run_v2d_job を返す（YAML/サイドカーを書き出す）。"""
-    def _run(image_path, output_dir, truth_path=None, rerender=False, notation=None, progress=None):
+    def _run(image_path, output_dir, rerender=False, notation=None, progress=None):
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         yaml_path = output_dir / "out.yaml"

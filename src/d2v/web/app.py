@@ -426,17 +426,16 @@ async def _read_image_upload(image: UploadFile) -> bytes:
 @app.post("/api/v2d/jobs")
 async def create_v2d_job(
     image: UploadFile = File(...),
-    truth: str | None = Form(None),
     rerender: bool = Form(False),
     notation: str | None = Form(None),
 ) -> dict:
     """画像アップロードで v2d ジョブを作成し、job_id を返す。"""
     data = await _read_image_upload(image)
-    meta = {"filename": image.filename, "has_truth": bool(truth and truth.strip()), "rerender": rerender}
+    meta = {"filename": image.filename, "rerender": rerender}
     try:
         job = jobs.registry.create_v2d_job(
             image_bytes=data, image_filename=image.filename or "input.png",
-            truth_text=truth, rerender=rerender, notation=notation or None, request_meta=meta,
+            rerender=rerender, notation=notation or None, request_meta=meta,
         )
     except JobBusyError as e:
         raise HTTPException(429, str(e))
