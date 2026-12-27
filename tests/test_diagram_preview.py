@@ -153,3 +153,16 @@ def test_serve_port0_health_and_exit_on_stdin_close():
     finally:
         if p.poll() is None:
             p.kill()
+
+
+def test_server_routing_overrides_notation():
+    """サーバーの --routing は、規約を書き換えずに線の引き方を決める (エディタで直交の配線を試す)。"""
+    t = (ROOT / "examples" / "sample_topology_medium.yaml").read_text(encoding="utf-8")
+    ln = next(i for i, s in enumerate(t.splitlines(), 1) if 'device-id: "srv-dist-01"' in s)
+    req = {"yaml_text": t, "line": ln, "view": "site"}
+    a = serve.handle(req, str(NPATH))[1]
+    b = serve.handle(req, str(NPATH), "diagram", "ortho")[1]
+    assert 'class="port"' not in a["svg"] and 'class="port"' in b["svg"]
+    assert serve.handle(req, str(NPATH), "diagram", "straight")[1]["svg"] == a["svg"]
+    f = serve.handle({"yaml_text": t, "line": ln, "hops": 1}, str(NPATH), "focus", "ortho")[1]
+    assert 'class="port"' in f["svg"]

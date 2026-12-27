@@ -1,6 +1,6 @@
 """プレビューの軽いサーバー (エディタの拡張 editor/ から使う)。依存は PyYAML だけ (LLM・Graphviz・FastAPI は要らない)。
 
-    python -m d2v.diagram.serve --notation <notation.yaml> [--port 8001]
+    python -m d2v.diagram.serve --notation <notation.yaml> [--port 8001] [--routing straight|ortho|auto]
 
     POST /api/diagram/preview  {"yaml_text", "line", "model"?, "view"?, "device"?, "site"?, "layer"?, "notation"?}
     POST /api/focus/preview    {"yaml_text", "line"?, "focus"?, "hops"?, "model"?, "notation"?} (フォーカスプレビュー)
@@ -8,6 +8,7 @@
     GET  /api/health           → {"ok": true, "notation": …, "code": 起動したときのコードの印, "code_now": 今の印}
 
 127.0.0.1 だけで待ち受ける。notation は要求ごとに渡してもよい (ファイルの更新時刻で読み直す)。
+--routing は線の引き方を、規約の layout.routing より優先して決める (規約を書き換えずに直交の配線を試す)。
 --port 0 は空いているポートを選ぶ。起動したら 1 行目に「d2v のプレビュー: http://127.0.0.1:<ポート>/」を出す
 (エディタの拡張はこの行でポートを知る)。code と code_now が違えば、起動した後に d2v のコードが変わっている
 (拡張は自分で起動したサーバーなら起動し直す)。
@@ -58,8 +59,9 @@ def notation_at(path: str) -> dict:
     return n
 
 
-def handle(req: dict, default_notation: str | None, kind: str = "diagram") -> tuple[int, dict]:
-    """要求を処理する (サーバーなしで試験できるように分けた)。kind は diagram か focus。"""
+def handle(req: dict, default_notation: str | None, kind: str = "diagram", routing: str | None = None) -> tuple[int, dict]:
+    """要求を処理する (サーバーなしで試験できるように分けた)。kind は diagram か focus。
+    routing があれば、規約の layout.routing の代わりに使う。"""
     npath = req.get("notation") or default_notation
     if not npath:
         return 400, {"message": "表記の規約 (notation.yaml) がありません。VS Code なら設定 d2v.notationPath に書く (サーバーの --notation か要求の notation でもよい)"}
@@ -67,6 +69,8 @@ def handle(req: dict, default_notation: str | None, kind: str = "diagram") -> tu
         notation = notation_at(npath)
     except (OSError, ValueError) as e:
         return 400, {"message": f"表記の規約を読めません: {e}"}
+    if routing:
+        notation = {**notation, "layout": {**(notation.get("layout") or {}), "routing": routing}}
     text = req.get("yaml_text")
     if not isinstance(text, str):
         return 400, {"message": "yaml_text がありません"}
@@ -85,7 +89,7 @@ def handle(req: dict, default_notation: str | None, kind: str = "diagram") -> tu
                                 site=req.get("site") or None, layer=req.get("layer"))
 
 
-def make_handler(default_notation: str | None):
+def make_handler(default_notation: str | None, routing: str | None = None):
     class H(BaseHTTPRequestHandler):
         def _send(self, code: int, body: dict) -> None:
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -97,7 +101,7 @@ def make_handler(default_notation: str | None):
 
         def do_GET(self) -> None:  # noqa: N802
             if self.path == "/api/health":
-                self._send(200, {"ok": True, "notation": default_notation, "code": CODE, "code_now": code_stamp()})
+                self._send(200, {"ok": True, "notation": default_notation, "routing": routing, "code": CODE, "code_now": code_stamp()})
             else:
                 self._send(404, {"message": "not found"})
 
@@ -115,7 +119,7 @@ def make_handler(default_notation: str | None):
             except json.JSONDecodeError:
                 self._send(400, {"message": "JSON ではありません"})
                 return
-            code, body = handle(req if isinstance(req, dict) else {}, default_notation, kind)
+            code, body = handle(req if isinstance(req, dict) else {}, default_notation, kind, routing)
             self._send(code, body)
 
         def log_message(self, fmt: str, *args) -> None:  # 編集のたびに出るので黙る
@@ -128,10 +132,12 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m d2v.diagram.serve", description="構成図のプレビューの軽いサーバー")
     ap.add_argument("--notation", help="表記の規約 (notation.yaml)。要求ごとに渡すなら省ける")
     ap.add_argument("--port", type=int, default=8001, help="待ち受けるポート。0 なら空いているポート")
+    ap.add_argument("--routing", choices=["straight", "ortho", "auto"],
+                    help="線の引き方。規約の layout.routing より優先する (省くと規約のまま)")
     ap.add_argument("--exit-on-stdin-close", action="store_true",
                     help="標準入力が閉じたら止まる (起動したエディタの拡張が落ちてもサーバーを残さない)")
     a = ap.parse_args(argv)
-    srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(a.notation))
+    srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(a.notation, a.routing))
     if a.exit_on_stdin_close:
         def watch() -> None:
             try:
