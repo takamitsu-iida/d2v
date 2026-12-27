@@ -602,6 +602,23 @@ def test_ortho_pair_links_share_a_lane():
     assert seen
 
 
+def test_ortho_skip_row_link_takes_the_column_with_fewer_crossings():
+    """直交: 段を飛ばす線の通り道は、遠回りの長さだけでなく、ほかの線と交わる数も見て選ぶ。"""
+    from d2v.diagram import ortho
+    n = copy.deepcopy(NOTATION)
+    n.pop("split", None)
+    m = _m("sample_topology_medium.yaml")
+    after = render(m, notation=n, routing="ortho", aggregate=False)
+    w, ortho.CROSS_W = ortho.CROSS_W, 0.0
+    try:
+        before = render(m, notation=n, routing="ortho", aggregate=False)
+    finally:
+        ortho.CROSS_W = w
+    assert after.metrics["crossings"] < before.metrics["crossings"] and after.metrics["crossings"] <= 2
+    assert after.metrics["node_hits"] == 0 and after.placement.height <= before.placement.height
+    assert render(m, notation=n, routing="ortho", aggregate=False).svg == after.svg      # 決定論
+
+
 def test_ortho_link_ids_do_not_overlap_other_lines():
     """直交: 線の ID は、ほかの線・機器・先に置いた文字に重ならない所に置く。"""
     from d2v.diagram import ortho

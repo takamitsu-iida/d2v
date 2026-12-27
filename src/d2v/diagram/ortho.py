@@ -4,7 +4,8 @@
 - レーンの順は座標ではなく関係で決める: ある線の縦の区間が別の線の横の区間を横切らない順 (チャネル配線の縦の制約)。
   両立しない組 (もともと交差する線) は、順の早い方を優先する
 - 横の区間が重ならない線は同じレーンに入れる。レーンの間隔は一定 (PITCH)。入りきらない隙間は行を下へ広げる
-- 段を飛ばす線は、間の段の機器に当たらない縦の通り道 (機器の間か段の外) を 1 本選んで通す
+- 段を飛ばす線は、間の段の機器に当たらない縦の通り道 (機器の間か段の外) を 1 本選んで通す。
+  遠回りが短く、ほかの線と交わる数の少ない所を選ぶ
 - 線の出口は機器の辺に一定の間隔で並べる。並びきらない機器は幅を広げる (node_widths。配置の前に決める)
 - 冗長の組の A 系・B 系へ行く線は、ほかの線の順を崩さない範囲で同じレーンにそろえる (左右対称)
 - 描くとき (path_d): 折れ点は丸め、横の区間がほかの線の縦の区間と交わる所は弧でまたぐ
@@ -26,6 +27,7 @@ LANE_GAP = 8.0        # 同じレーンに入れる線どうしの横の隙間
 LABEL_NEAR = 14.0     # インタフェース名の位置 (機器の辺から)
 EPS = 0.5
 CORNER = 6.0          # 折れ点の丸みの半径
+CROSS_W = 300.0       # 段を飛ばす線の通り道: 交わる線 1 本を、この長さの遠回りと同じに数える (0 なら両端に近い所を選ぶだけ)
 HOP = 4.0             # 交差のまたぎ (横の線が縦の線をまたぐ弧) の半径
 
 
@@ -90,6 +92,37 @@ def route(g: SiteGraph, pos: dict[str, tuple[float, float]], row_ys: list[float]
     # 1) 線ごとの形: どの隙間を通るか、どの辺から出るか、段を飛ばすならどの通り道か
     col_x: dict[str, float] = {}                     # 通り道の鍵 → x (初めは候補の位置。後で空いている所へずらす)
     plan: dict[int, dict] = {}
+    # 隙間ごとの、そこを通る線の (上の端の x, 下の端の x)。通り道を選ぶとき、交わる線を数えるのに使う
+    through: dict[int, list[tuple[float, float]]] = {}
+    for i in order:
+        ra, rb = sorted((row_of[g.links[i].a], row_of[g.links[i].b]))
+        if rb == ra + 1:
+            u, v = (g.links[i].a, g.links[i].b) if row_of[g.links[i].a] == ra else (g.links[i].b, g.links[i].a)
+            through.setdefault(ra, []).append((pos[u][0], pos[v][0]))
+
+    def legs(xa: float, xb: float, ra: int, rb: int, x: float) -> list[tuple[int, float, float]]:
+        """段を飛ばす線が通り道 x を通るときの、隙間ごとの (隙間, 上の端の x, 下の端の x)。"""
+        return [(gp, xa if gp == ra else x, xb if gp == rb - 1 else x) for gp in range(ra, rb)]
+
+    def crossings(xa: float, xb: float, ra: int, rb: int, x: float) -> int:
+        """通り道 x を通ると交わる線の数: 同じ隙間で、上の端と下の端の左右が入れ替わる線。"""
+        return sum(1 for gp, t, b in legs(xa, xb, ra, rb, x) for t2, b2 in through.get(gp, ())
+                   if (t - t2) * (b - b2) < -EPS)
+
+    leg_of: dict[int, list[tuple[int, float, float]]] = {}
+
+    def pick(i: int, p: dict) -> None:
+        """段を飛ばす線 i の通り道を選ぶ (選び直すときは、前の通り道を数から外す)。"""
+        a, b, ra, rb = p["a"], p["b"], p["ra"], p["rb"]
+        for gp, t, bt in leg_of.pop(i, []):
+            through[gp].remove((t, bt))
+        cost = (lambda x: crossings(pos[a][0], pos[b][0], ra, rb, x)) if CROSS_W else None
+        p["col"] = _column(i, a, b, range(ra + 1, rb), pos, row_x, half, col_x, cost)
+        x = col_x[p["col"][1]] if p["col"][0] == "x" else pos[p["col"][1]][0]
+        leg_of[i] = legs(pos[a][0], pos[b][0], ra, rb, x)
+        for gp, t, bt in leg_of[i]:                   # ほかの線が、この線との交差も数える
+            through.setdefault(gp, []).append((t, bt))
+
     for i in order:
         lk = g.links[i]
         a, b = (lk.a, lk.b) if (row_of[lk.a], pos[lk.a][0]) <= (row_of[lk.b], pos[lk.b][0]) else (lk.b, lk.a)
@@ -105,8 +138,13 @@ def route(g: SiteGraph, pos: dict[str, tuple[float, float]], row_ys: list[float]
             continue
         p = {"kind": "z", "a": a, "b": b, "ra": ra, "rb": rb, "col": None}
         if rb > ra + 1:
-            p["col"] = _column(i, a, b, range(ra + 1, rb), pos, row_x, half, col_x)
+            pick(i, p)
         plan[i] = p
+    # ほかの段を飛ばす線の通り道が決まったので、それとの交差も数えて選び直す
+    for _ in range(2 if CROSS_W else 0):
+        for i, p in plan.items():
+            if p["kind"] == "z" and p["col"] is not None:
+                pick(i, p)
 
     # 2) 機器の辺ごとに、線の出る位置 (相手の x の順に広げる)
     far: dict[tuple[str, str], list[tuple[float, int]]] = {}
@@ -260,8 +298,9 @@ def _clean(pts: list[tuple[float, float]]) -> list[tuple[float, float]]:
 
 def _column(i: int, a: str, b: str, rows: range, pos: dict[str, tuple[float, float]],
             row_x: dict[int, list[tuple[float, str]]], half: dict[str, float],
-            col_x: dict[str, float]) -> tuple[str, str]:
-    """段を飛ばす線の縦の通り道。('n', 機器) はその機器の真下・真上をまっすぐ、('x', 鍵) は機器の間か段の外。"""
+            col_x: dict[str, float], cost=None) -> tuple[str, str]:
+    """段を飛ばす線の縦の通り道。('n', 機器) はその機器の真下・真上をまっすぐ、('x', 鍵) は機器の間か段の外。
+    cost(x) (その x を通ると交わる線の数) があれば、遠回りの長さに、交わる線 1 本あたり CROSS_W を足して比べる。"""
     xs = [(x, half[n]) for r in rows for x, n in row_x.get(r, [])]
 
     def free(x: float, reach: float = 0.0) -> bool:
@@ -281,7 +320,7 @@ def _column(i: int, a: str, b: str, rows: range, pos: dict[str, tuple[float, flo
     for x in fixed_x:
         if free(x):
             cands.append((abs(x - xa) + abs(x - xb), 2, x, ("x", "")))
-    _, _, x, col = min(cands, key=lambda c: (round(c[0], 3), c[1], c[2]))
+    _, _, x, col = min(cands, key=lambda c: (round(c[0] + (cost(c[2]) * CROSS_W if cost else 0), 3), c[1], c[2]))
     if col[0] == "n":
         return col
     key = f"c{i}"
