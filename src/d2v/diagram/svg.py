@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import math
 import re
+from dataclasses import replace
 from html import escape
 from typing import Any
 
 from d2v.diagram.ports import CHIP_CHAR, CHIP_H, chip_width, common_prefix, short_if
+from d2v.diagram.l2notes import l2_notes, text_width
 from d2v.diagram.layout import ICON_CY, NODE_H, NODE_W, Placement
 from d2v.diagram.semantics import Node, SiteGraph, natural_key
 
@@ -236,10 +238,13 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
     over = {nid: max(0.0, (45 if names[nid][1] else 32) + (len(lay[nid]) - 1) * 13 + 7 - (NODE_H / 2 + 2)) if lay[nid] else 0.0
             for nid in names}
     grow = max(over.values(), default=0.0)
+    ln = l2_notes(layer, notation)            # L2: 役割の印の札と、番号にしたトランクの VLAN
+    rows = pl.rows
+    pl, shift, pill_y = _room_for_pills(pl, ln.pills, names, lay, over)
     # 段の名前 (左)
-    for t, y, y_last in pl.rows:
-        ly = y_last + NODE_H / 2 + 14 + grow
-        out.append(f'<text class="tier" x="{pl.origin_x + 12:.1f}" y="{y + 4:.1f}">{_e(g.tier_names.get(t, t))}</text>')
+    for t, y, y_last in rows:
+        ly = shift(y_last + NODE_H / 2 + 14) + grow
+        out.append(f'<text class="tier" x="{pl.origin_x + 12:.1f}" y="{shift(y) + 4:.1f}">{_e(g.tier_names.get(t, t))}</text>')
         out.append(f'<line class="tierline" x1="{pl.origin_x + 12:.1f}" y1="{ly:.1f}" x2="{pl.origin_x + pl.width - 20:.1f}" '
                    f'y2="{ly:.1f}"/>')
     if pl.band_box:
@@ -255,10 +260,38 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
     placer = None
     if pl.routing == "ortho":                 # 直交: 線の ID は、ほかの線・機器・文字に重ならない所に置く
         from d2v.diagram.ortho import LabelPlacer, path_d
-        placer = LabelPlacer(pl.pos, pl.routes, pl.widths, NODE_W, NODE_H, {i: (lk.a, lk.b) for i, lk in enumerate(g.links)})
+        placer = LabelPlacer(pl.pos, pl.routes, pl.widths, NODE_W, NODE_H, {i: (lk.a, lk.b) for i, lk in enumerate(g.links)},
+                             below={nid: over[nid] for nid in ln.pills}, bounds=(pl.origin_x, pl.origin_x + max(pl.width, 560)))
+
+    def ends_of(i: int, lk: Any) -> list[tuple[float, float]]:      # 枠を広げた機器の下から出す
+        pts = pl.routes[i]
+        return [(px, py + over[nid]) if over.get(nid) and nid in pl.pos and abs(py - (pl.pos[nid][1] + NODE_H / 2 - 2)) < 0.5
+                else (px, py) for (px, py), nid in zip(pts, [lk.a] + [""] * (len(pts) - 2) + [lk.b])]
+
+    def texts_of(i: int, lk: Any, kind: str) -> tuple[str, str]:     # 線の ID など, レイヤーの値
+        unk = (notation.get("line-width-unknown-label") or "?") if lk.mbps is None and kind != "management" else ""
+        cnt = f" ×{lk.members}" if lk.members > 1 and kind != "lag" else ""
+        ltxt = ln.refs.get(i) or (_trim(layer.links[i], 26) if layer is not None and layer.links.get(i) else "")
+        return f"{pl.link_ids.get(i, '')}{unk}{cnt}", ltxt
+
+    spots: dict[int, tuple[float, float, str]] = {}
+    if placer is not None:
+        items = []
+        for i, lk in enumerate(g.links):
+            if not pl.routes.get(i):
+                continue
+            kind = lk.kind if lk.kind in links_n else "physical"
+            pts = ends_of(i, lk)
+            mx, my = _mid(pts)
+            keep = [(mx - 8, my - 16, mx + 34, my + 14)] if kind == "lag" else []      # LAG の印と ×N
+            for end, ((x0, y0), (x1, y1), name) in enumerate(((pts[0], pts[1], lk.a_if), (pts[-1], pts[-2], lk.b_if))):
+                if name and abs(y1 - y0) < 0.5:       # 同じ行の隣どうしの線: 線の横に書くインタフェース名をよける
+                    tx = x0 + (pl.label_at.get((i, end), 16) if x1 > x0 else -pl.label_at.get((i, end), 16)) + 3
+                    keep.append((tx - 2, y0 - 7, tx + len(short_if(name)) * CHIP_CHAR + 2, y0 + 7))
+            items.append((i, text_width(" ".join(t for t in texts_of(i, lk, kind) if t), CHIP_CHAR), keep))
+        spots = placer.place_all(items)
     for i, lk in enumerate(g.links):
-        pts = pl.routes.get(i)
-        if not pts:
+        if not pl.routes.get(i):
             continue
         kind = lk.kind if lk.kind in links_n else "physical"
         spec = links_n[kind]
@@ -272,8 +305,7 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
         lstat = next((link_status[s] for s in [lk.id, *lk.source] if s in link_status), "")   # 変更の図: 足す線・外す線
         if lstat in status_pal:
             color = status_pal[lstat]
-        pts = [(px, py + over[nid]) if over.get(nid) and nid in pl.pos and abs(py - (pl.pos[nid][1] + NODE_H / 2 - 2)) < 0.5
-               else (px, py) for (px, py), nid in zip(pts, [lk.a] + [""] * (len(pts) - 2) + [lk.b])]   # 枠を広げた機器の下から出す
+        pts = ends_of(i, lk)
         if placer is not None:                # 直交: 角を丸め、ほかの線との交差は弧でまたぐ
             d = path_d(pts, [p for j, p in pl.routes.items() if j != i])
         else:
@@ -287,6 +319,8 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
             tip += f" ({'LAG ' if kind == 'lag' else ''}×{lk.members}: {', '.join(lk.source[:12])}{' …' if len(lk.source) > 12 else ''})"
         if lk.mbps:
             tip += f" {_bw_text(lk.mbps)}"
+        if i in ln.refs:
+            tip += f" {layer.links[i]}"
         sattr = f' data-status="{_e(lstat)}"' if lstat else ""
         seg = [f'<g class="link" data-link="{_e(lk.id)}" data-kind="{kind}"{sattr}><title>{_e(tip)}</title>']
         if pat.startswith("double"):
@@ -301,28 +335,19 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
             seg.append(f'<ellipse cx="{mx:.1f}" cy="{my:.1f}" rx="5" ry="13" fill="none" stroke="{color}" '
                        f'transform="rotate({ang:.1f} {mx:.1f} {my:.1f})"/>'
                        f'<text class="ll" x="{mx + 10:.1f}" y="{my - 6:.1f}">×{lk.members}</text>')
-        unk = (notation.get("line-width-unknown-label") or "?") if lk.mbps is None and kind != "management" else ""
-        cnt = f" ×{lk.members}" if lk.members > 1 and kind != "lag" else ""
-        ltxt = _trim(layer.links[i], 26) if layer is not None and layer.links.get(i) else ""
+        label, ltxt = texts_of(i, lk, kind)
         if placer is not None:
-            label = f"{lid}{unk}{cnt}"
-            w = (len(label) + (len(ltxt) + 1 if ltxt else 0)) * CHIP_CHAR
-            keep = [(mx - 8, my - 16, mx + 34, my + 14)] if kind == "lag" else []      # LAG の印と ×N
-            for end, ((x0, y0), (x1, y1), name) in enumerate(((pts[0], pts[1], lk.a_if), (pts[-1], pts[-2], lk.b_if))):
-                if name and abs(y1 - y0) < 0.5:       # 同じ行の隣どうしの線: 線の横に書くインタフェース名をよける
-                    tx = x0 + (pl.label_at.get((i, end), 16) if x1 > x0 else -pl.label_at.get((i, end), 16)) + 3
-                    keep.append((tx - 2, y0 - 7, tx + len(short_if(name)) * CHIP_CHAR + 2, y0 + 7))
-            lx, lcy, anchor = placer.place(i, w, keep)
+            lx, lcy, anchor = spots[i]
             extra = f'<tspan dx="5" fill="{lcol}" font-weight="bold">{_e(ltxt)}</tspan>' if ltxt else ""
             turn = f' transform="rotate(-90 {lx:.1f} {lcy:.1f})"' if anchor == "rotate" else ""
             anchor = "middle" if anchor == "rotate" else anchor
             seg.append(f'<text class="lid" x="{lx:.1f}" y="{lcy + 4:.1f}" text-anchor="{anchor}"{turn} paint-order="stroke" '
                        f'stroke="#FFFFFF" stroke-width="4">{_e(label)}{extra}</text>')
         else:
-            seg.append(f'<text class="lid" x="{mx + 8:.1f}" y="{my + 12:.1f}">{_e(lid)}{_e(unk)}{_e(cnt)}</text>')
+            seg.append(f'<text class="lid" x="{mx + 8:.1f}" y="{my + 12:.1f}">{_e(label)}</text>')
         if placer is None and ltxt:
             ly = my + 25 if kind == "lag" else my - 1      # 線の ID の上 (下は機器に近い側のインタフェース名と重なる)。LAG は上に ×N がある
-            seg.append(f'<text class="ly" x="{mx + 8:.1f}" y="{ly:.1f}" fill="{lcol}">{_e(_trim(layer.links[i], 26))}</text>')
+            seg.append(f'<text class="ly" x="{mx + 8:.1f}" y="{ly:.1f}" fill="{lcol}">{_e(ltxt)}</text>')
         # 両端のインタフェース名
         halo = ' paint-order="stroke" stroke="#FFFFFF" stroke-width="3"' if pl.routing == "ortho" else ""   # 隣の線の上に重なっても読める
         for end, ((x0, y0), (x1, y1), name) in enumerate(((pts[0], pts[1], lk.a_if), (pts[-1], pts[-2], lk.b_if))):
@@ -397,6 +422,7 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
             tip.append("まとめ: " + ", ".join(n.members[:20]) + (f" ほか {len(n.members) - 20}" if len(n.members) > 20 else ""))
         if st.get("note"):
             tip.append(str(st["note"]))
+        tip += ln.tips.get(nid, [])
         cy = y + ICON_CY
         icon = ""
         if n.kind == "aggregate" or spec.get("stacked"):
@@ -428,11 +454,13 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
                    + ("".join(f'<text class="ly lyn" x="{x:.1f}" y="{y + (45 if label2 else 32) + k * 13:.1f}" fill="{lcol}">'
                               f'{_e(t)}</text>' for k, t in enumerate(lay[nid]))
                       if layer is not None else "")
+                   + _pills(ln.pills.get(nid, []), x, pill_y.get(nid, 0.0), lcol)
                    + "</g>")
 
     out.extend(_port_chips(chips))        # 機器の枠・名前の上に描く
 
-    legend, lh = _legend(notation, used, zcol, pl.width, layer=(layer.layer, lcol, off) if layer is not None else None)
+    legend, lh = _legend(notation, used, zcol, pl.width, layer=(layer.layer, lcol, off) if layer is not None else None,
+                         roles=ln.marks, table=ln.table)
     width = max(pl.width, 560)
     height = pl.height + grow + lh + 20
     style = (f"text{{font-family:{(notation.get('text') or {}).get('font', 'sans-serif')},'Noto Sans JP',sans-serif;"
@@ -450,6 +478,48 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
     if title:
         head += f'<text x="{pl.origin_x + 12:.0f}" y="22" style="font-size:{FONT + 3}px;font-weight:bold">{_e(title)}</text>'
     return head + "".join(out) + f'<g transform="translate({pl.origin_x:.0f},{pl.height + grow + 10:.1f})">{legend}</g></svg>'
+
+
+PILL_H, PILL_GAP = 14.0, 2.0
+
+
+def _room_for_pills(pl: Placement, pills: dict[str, list[str]], names: dict[str, tuple[str, str]], lay: dict[str, list[str]],
+                    over: dict[str, float]) -> tuple[Placement, Any, dict[str, float]]:
+    """役割の札を機器の名前の下に置く場所を空ける: 札のある段より下 (線・機器・区切り線) を、札の高さだけ下げる。
+    (下げた配置, y を下げる関数, 機器 → 札の上端)。over (機器の枠が下へ伸びた高さ) に札の分を足す。
+    横の並びと段の順は変えないので、ほかのレイヤーの図と同じ配置に見える。保存する位置 (pl.positions) も変えない。"""
+    room: dict[float, float] = {}
+    off: dict[str, float] = {}
+    for nid, ps in pills.items():
+        if nid not in pl.pos:
+            continue
+        off[nid] = (45 if names[nid][1] else 32) + 13 * (len(lay[nid]) - 1) + 5
+        need = max(0.0, off[nid] + len(ps) * (PILL_H + PILL_GAP) + 3 - (NODE_H / 2 + 2))
+        y = pl.pos[nid][1]
+        room[y] = max(room.get(y, 0.0), need - over[nid])
+        over[nid] = max(over[nid], need)
+
+    def shift(y: float) -> float:
+        return y + sum(h for y0, h in room.items() if y > y0 + NODE_H / 2 - 1)
+
+    if not room:
+        return pl, shift, {}
+    pos = {n: (x, shift(y)) for n, (x, y) in pl.pos.items()}
+    box = pl.band_box
+    new = replace(pl, pos=pos, rows=[(t, shift(a), shift(b)) for t, a, b in pl.rows],
+                  routes={i: [(x, shift(y)) for x, y in pts] for i, pts in pl.routes.items()}, height=shift(pl.height),
+                  band_box=(box[0], shift(box[1]), box[2], shift(box[1] + box[3]) - shift(box[1])) if box else box)
+    return new, shift, {n: pos[n][1] + o for n, o in off.items()}
+
+
+def _pills(texts: list[str], x: float, top: float, color: str) -> str:
+    out = []
+    for k, t in enumerate(texts):
+        w = text_width(t, 6.6) + 10
+        y = top + k * (PILL_H + PILL_GAP)
+        out.append(f'<g class="role"><rect x="{x - w / 2:.1f}" y="{y:.1f}" width="{w:.1f}" height="{PILL_H:.0f}" rx="4" fill="{color}"/>'
+                   f'<text x="{x:.1f}" y="{y + PILL_H - 3.2:.1f}" text-anchor="middle" style="fill:#fff;font-weight:bold">{_e(t)}</text></g>')
+    return "".join(out)
 
 
 def _port_chips(chips: dict[tuple[str, str], list[tuple[float, float, str]]]) -> list[str]:
@@ -512,6 +582,16 @@ def _wrap(text: str, width: int, lines: int) -> list[str]:
     return [_trim(t, width + 2) for t in out]
 
 
+def _fold(text: str, room: float) -> list[str]:
+    """「,」か空白で切って、幅 room に収まる行に分ける。"""
+    out = [""]
+    for tok in re.findall(r"[^, ]+[, ]*", text):
+        if out[-1] and text_width(out[-1] + tok, 6.6) > room:
+            out.append("")
+        out[-1] += tok
+    return out
+
+
 def _mid(pts: list[tuple[float, float]]) -> tuple[float, float]:
     """折れ線の長さの真ん中の点。"""
     seg = [((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5 for a, b in zip(pts, pts[1:])]
@@ -537,8 +617,10 @@ _STATUS_NAMES = {"fail": "FAIL", "warn": "WARN", "guessed": "推測", "added": "
 
 def _legend(notation: _D, used: dict[str, set], zcol: dict[str, str], width: float,
             layer: tuple[str, str, str] | None = None, regions: dict[str, str] | None = None,
-            extra: list[tuple[str, str]] | None = None) -> tuple[str, float]:
-    """図で使った表現だけの凡例と、その高さ。extra: 図に固有の項目 (記号の SVG, 名前)。"""
+            extra: list[tuple[str, str]] | None = None, roles: list[str] | None = None,
+            table: list[tuple[str, str]] | None = None) -> tuple[str, float]:
+    """図で使った表現だけの凡例と、その高さ。extra: 図に固有の項目 (記号の SVG, 名前)。roles: 使った役割の印 (規約の
+    role-marks の ID)。table: 図に書ききれず番号などにしたもの (見出し, 中身)。凡例の下に 1 行ずつ、長ければ折り返す。"""
     shapes, links_n, marks = notation["shapes"], notation["links"], notation.get("status-marks") or {}
     items: list[str] = []
     col_w, x, y, row = 150, 12, 18, 0
@@ -580,6 +662,9 @@ def _legend(notation: _D, used: dict[str, set], zcol: dict[str, str], width: flo
         if "__session" in used["status"]:
             cells.append((f'<path d="M-16,0 H16" stroke="{col}" stroke-width="1.6" stroke-dasharray="5 4"/>',
                           "VPN (RT の合う PE)" if base == "vrf" else "セッション (BGP)"))
+    for r in roles or []:
+        spec = notation["role-marks"][r]
+        cells.append((_pills([str(spec["tag"])], 0, -PILL_H / 2, layer[1] if layer else "#666"), str(spec["name"])))
     cells += extra or []
     for s in [s for s in STATUS_ORDER if s in used["status"]]:
         cells.append((f'<circle r="7.5" fill="#fff" stroke="#000"/><text class="bt" y="4">{_e(marks.get(s, {}).get("badge", "?"))}</text>',
@@ -590,6 +675,13 @@ def _legend(notation: _D, used: dict[str, set], zcol: dict[str, str], width: flo
         items.append(f'<g transform="translate({cx},{cy})">{g}</g><text x="{cx + 24}" y="{cy + 4}">{_e(lab)}</text>')
     rows = (len(cells) + per_row - 1) // per_row
     h = y + 14 + rows * 26 + 8
+    for name, text in table or []:
+        tx = x + max(28.0, text_width(name, 6.6) + 10)
+        room = max(width, 560) - 24 - tx
+        for k, line in enumerate(_fold(text, room)):
+            items.append((f'<text x="{x}" y="{h:.1f}" style="font-weight:bold">{_e(name)}</text>' if k == 0 else "")
+                         + f'<text x="{tx:.1f}" y="{h:.1f}">{_e(line)}</text>')
+            h += 16
     ver = (notation.get("legend") or {}).get("show-version", True)
     head = f'<text x="{x}" y="{y}" style="font-weight:bold">凡例' + (
         f' (表記の規約 v{_e(notation.get("version", ""))})' if ver else "") + "</text>"

@@ -28,6 +28,7 @@ approved_versions:
 #   - 広域の図の地域の入れ子・折り返し・オーバーレイ (views.wide-area の nest・max-width・overlay。段階 5 の残り)
 #   - SD-WAN の色・システム IP (views.wide-area の sd-wan、layers.routing。2026-12-17)
 #   - 機器の形を構成図で広く使われる絵に寄せた (shapes の router〜unknown。2026-12-21)
+#   - L2 の図の、ゲートウェイの主とルートの印 (role-marks)・長いトランクの VLAN は番号にして表へ (layers.l2.link-max-chars。2026-12-29)
 
 # ---------------------------------------------------------------------------
 # 原則: 一つの表現の手段には一つの意味だけを割り当てる
@@ -192,6 +193,16 @@ status-marks:
   drift:   {frame: solid-bold, badge: "≠", note: 点検でモデルと違う}
   unsupported: {frame: dotted, badge: "⊘", note: model-unsupported (部品の無い設定)}
 
+# 役割の印 (v0.2)。機器の名前の下の札 (色はレイヤーの色、文字は白)。L2 の図で、ゲートウェイの主とスパニングツリーのルートに付ける。
+# どの機器が主・ルートかは呼び出し側 (configbrain) が設計の値から決めて渡す。決まらないものには付けない
+role-marks:
+  gateway-active: {tag: 主,     name: ゲートウェイの主, note: "HSRP・VRRP の優先度が一番大きい機器"}
+  stp-root:       {tag: ルート, name: STP のルート,     note: スパニングツリーのプライオリティが一番小さいスイッチ}
+  # つながっている L2 の全部の VLAN で同じ機器なら、番号を省いて札だけ。違うときは「主 100-101」と番号を添える。
+  # 主とルートの VLAN が同じなら「主・ルート」の 1 つの札にまとめる
+  # 番号がこの文字数を超えたら「100,101 ほか 4」と縮め、全部は凡例の下の表に書く
+  scope-max-chars: 12
+
 # ---------------------------------------------------------------------------
 # 線
 # ---------------------------------------------------------------------------
@@ -312,7 +323,8 @@ views:
 # palettes.layer の色、ほかは off-color。値はモデルにあるものだけ (推測しない)。レイヤーの値が無い図は作らない
 layers:
   off-color: "#c8c8c8"
-  l2:      {name: L2 (VLAN),        link: "アクセス A <VLAN> / トランク T <VLAN の範囲> n<ネイティブ>", node: VLAN の設定のある機器}
+  l2:      {name: L2 (VLAN),        link: "アクセス A <VLAN> / トランク T <VLAN の範囲> n<ネイティブ>", node: VLAN の設定のある機器,
+            link-max-chars: 14}       # トランクの文字がこれを超えたら「T①」と書き、中身は凡例の下の表に出す (同じ中身は同じ番号)
   l3:      {name: L3 (サブネット),   link: 両端のアドレスのサブネット, node: "SVI の VLAN・Loopback・HSRP / VRRP の仮想 IP"}
   routing: {name: ルーティング,      link: "OSPF のエリア・IS-IS・SD-WAN の色", node: "プロセス (OSPF・IS-IS・BGP AS・SRv6)・SD-WAN のシステム IP とサイト ID", session: "BGP のセッション (点線の弧。iBGP / eBGP)"}
   vrf:     {name: VRF,  color: overlay, link: VRF のインタフェースのサブネット, node: "PE に RD・RT、VRF の先の端末にゲートウェイ", session: "RT の合う PE の間の L3VPN (点線の弧)。VRF ごとに 1 枚"}

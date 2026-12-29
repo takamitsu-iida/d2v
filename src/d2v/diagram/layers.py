@@ -29,6 +29,8 @@ class LayerInfo:
     nodes: dict[str, str] = field(default_factory=dict)          # 機器 → 添える文字 (空でもレイヤーに入る)
     links: dict[int, str] = field(default_factory=dict)          # g.links の番号 → 線に添える文字
     sessions: list[tuple[str, str, str]] = field(default_factory=list)   # (機器, 機器, 文字) 点線
+    marks: dict[str, list[_D]] = field(default_factory=dict)     # 機器 → 役割の印 (呼び出し側が渡す。l2notes.py)
+    undecided: list[_D] = field(default_factory=list)            # 印を決められなかったもの (同上)
 
     @property
     def empty(self) -> bool:
@@ -39,7 +41,7 @@ def _nm(model: _D) -> _D:
     return model.get("network-model", model) if isinstance(model, dict) else {}
 
 
-def _vl(ids: list[int]) -> str:
+def vlan_text(ids: list[int]) -> str:
     """VLAN の番号を 10-12,20 のように縮める。"""
     ids = sorted(set(ids))
     out, i = [], 0
@@ -91,7 +93,7 @@ def _l2(nm: _D, g: SiteGraph) -> LayerInfo:
                 continue
             if c.get("l2-mode") == "trunk":
                 v = [int(t.get("vlan-id")) for t in c.get("trunk-vlans") or [] if t.get("vlan-id") is not None]
-                s = "T " + (_vl(v) if v else "all") + (f" n{c['native-vlan']}" if c.get("native-vlan") else "")
+                s = "T " + (vlan_text(v) if v else "all") + (f" n{c['native-vlan']}" if c.get("native-vlan") else "")
             else:
                 s = f"A {c.get('access-vlan') or c.get('vlan-id') or '?'}"
             if s not in labs:
@@ -152,7 +154,7 @@ def _l3(nm: _D, g: SiteGraph) -> LayerInfo:
         if d in g.nodes:
             fh.setdefault(d, []).append(f"{str(x.get('protocol') or 'fhrp').upper()} {x.get('virtual-ip-address')}")
     for d in sorted(set(svi) | set(lo) | set(fh), key=natural_key):
-        parts = ([f"SVI {_vl(svi[d])}"] if d in svi else []) + lo.get(d, [])[:1] + fh.get(d, [])[:1]
+        parts = ([f"SVI {vlan_text(svi[d])}"] if d in svi else []) + lo.get(d, [])[:1] + fh.get(d, [])[:1]
         info.nodes[d] = " · ".join(parts)
     return info
 
@@ -314,6 +316,8 @@ def _vrf(nm: _D, g: SiteGraph, name: str) -> LayerInfo:
 
 def annotate(model: _D, g: SiteGraph, layer: str, notes: _D | None = None) -> LayerInfo:
     """notes は呼び出し側が添える文字 (d2v は意味を解かない): {"subnets": {サブネット: 文字}, "nodes": {機器: 文字}}。
+    "marks": {機器: [{"mark": 規約の role-marks の ID, "vlans": [番号], "all": 全部の VLAN か}]} と
+    "undecided": [{"mark": ID, "vlans": [番号], "devices": [機器]}] は、L2 の図の役割の印 (l2notes.py が札にする)。
     subnets はリンクのサブネットの後ろに、nodes は機器の文字の後ろに足す (例: configbrain のアドレスポリシーの部分の名前)。"""
     nm = _nm(model)
     if layer.startswith("vrf:"):
@@ -333,4 +337,9 @@ def _add_notes(info: LayerInfo, g: SiteGraph, notes: _D) -> LayerInfo:
     for d, text in (notes.get("nodes") or {}).items():
         if d in g.nodes and text:
             info.nodes[d] = " · ".join(x for x in (info.nodes.get(d), str(text)) if x)
+    for d, ms in (notes.get("marks") or {}).items():
+        if d in g.nodes and ms:
+            info.marks[d] = list(ms)
+            info.nodes.setdefault(d, "")
+    info.undecided = [x for x in notes.get("undecided") or [] if any(d in g.nodes for d in x.get("devices") or [])]
     return info
