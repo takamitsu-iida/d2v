@@ -148,3 +148,23 @@ def test_preview_falls_back_when_the_overlay_cannot_be_drawn():
     text = (EXAMPLES / "sample_ipsec_cisco.yaml").read_text(encoding="utf-8")
     r = preview.preview(text, 1, notation=NOTATION, view="overlay", overlay_id="overlay:nope")
     assert r["svg"] and r["view"] != "overlay"
+
+
+def _rules(svg: str) -> dict[str, dict[str, str]]:
+    out: dict[str, dict[str, str]] = {}
+    for sel, body in re.findall(r"([^{}]+)\{([^}]*)\}", re.search(r"<style>(.*?)</style>", svg, re.S)[1]):
+        for x in sel.split(","):
+            out.setdefault(x.strip(), {}).update(dict(d.split(":", 1) for d in body.split(";") if d and not d.startswith("cursor:")))
+    return {k: v for k, v in out.items() if v}
+
+
+@pytest.mark.parametrize(("view", "kw"), [("concept", {}), ("wide", {}), ("site", {"site": "HQ"}), ("floors", {"site": "HQ"})])
+def test_styles_do_not_leak_between_inline_figures(view, kw):
+    """1 つのページに図を並べて埋め込むと、<style> は互いに効く。同じ名前のクラスが違う見た目を持たないこと。"""
+    m = MODELS["enterprise_sites"]
+    a = render(m, notation=NOTATION, view="overlay", overlay_id="overlay:ipsec-backup").svg
+    b = render(m, notation=NOTATION, view=view, **kw).svg
+    ra, rb = _rules(a), _rules(b)
+    for svg, own, other in ((a, ra, rb), (b, rb, ra)):
+        used = {"." + c for v in re.findall(r'class="([^"]+)"', svg) for c in v.split()}
+        assert not [s for s in used & set(other) if other[s] != own.get(s)]

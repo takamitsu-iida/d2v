@@ -636,11 +636,11 @@ def render_overlay(model: _D, notation: _D, overlay_id: str, *, overlay: _D | No
     # --- 帯と見出し -------------------------------------------------------
     def band(y: float, h: float, color: str, op: float, name: str, sub: str = "") -> None:
         out.append(f'<rect x="12" y="{y:.1f}" width="{right - 24:.1f}" height="{h:.1f}" rx="8" fill="{color}" fill-opacity="{op}"/>'
-                   f'<text class="band" x="24" y="{y + 20:.1f}">{_e(name)}</text>'
+                   f'<text class="lane" x="24" y="{y + 20:.1f}">{_e(name)}</text>'
                    + (f'<text class="bs" x="24" y="{y + 35:.1f}">{_e(sub)}</text>' if sub else ""))
     band(top, cy0 - top - 6, ocol, 0.10, "オーバーレイ", "論理のつなぎ方")
     band(cy1 + 6, ubot - cy1 - 6, neutral["frame"], 0.09, "アンダーレイ", "実際に通る網")
-    out.append(f'<text class="band" x="24" y="{cy0 + 20:.1f}">終端の機器</text>')
+    out.append(f'<text class="lane" x="24" y="{cy0 + 20:.1f}">終端の機器</text>')
 
     # --- アンダーレイ: 網と回線 --------------------------------------------
     nety = {n: bus0 + i * 46 for i, n in enumerate(nets)}
@@ -734,7 +734,8 @@ def render_overlay(model: _D, notation: _D, overlay_id: str, *, overlay: _D | No
         x, y = tpos[d]
         sk = _shape_key(n, shapes)
         used["shape"].add(sk)
-        fr = _frame(status.get(d), marks, used, x - 46, y - 30, 92, 76)
+        fw = max(92.0, _tw(d) + 16, _tw(note) + 16)                 # 名前と添え字の外を囲む
+        fr = _frame(status.get(d), marks, used, x - fw / 2, y - 30, fw, 84 if note else 70)
         out.append(f'<g class="node" data-host="{_e(d)}"><title>{_e(d + (chr(10) + note if note else ""))}</title>{fr}'
                    f'<g class="icon" stroke="{neutral["frame"]}" color="{neutral["frame"]}" fill="{neutral["fill"]}" stroke-width="1.8">{_icon(shapes[sk], x, y)}</g>'
                    f'<text class="nm c halo" x="{x:.1f}" y="{y + 32:.1f}">{_e(d)}</text>'
@@ -798,11 +799,11 @@ def render_overlay(model: _D, notation: _D, overlay_id: str, *, overlay: _D | No
     width, height = max(right, 560.0), ubot + 14 + lh + 8
     font = (notation.get("text") or {}).get("font", "sans-serif")
     style = (f"text{{font-family:{font},'Noto Sans JP',sans-serif;font-size:{FONT}px;fill:{neutral['text']}}}"
-             f".band{{font-weight:bold;fill:#444}}.bs{{fill:#666}}.nm{{font-weight:bold}}.c,.sn,.bt{{text-anchor:middle}}.ov{{fill:{ocol};font-weight:bold}}"
+             f".lane{{font-weight:bold;fill:#444}}.bs{{fill:#666}}.nm{{font-weight:bold}}.c,.sn,.bt{{text-anchor:middle}}.ov{{fill:{ocol};font-weight:bold}}"
              f".if{{fill:#444}}.sn{{fill:#666}}.halo{{paint-order:stroke;stroke:#fff;stroke-width:3px;stroke-linejoin:round}}"
              f".card{{fill:{neutral['fill']};stroke:{neutral['frame']};stroke-width:1.4}}"
              f".frame{{fill:none;stroke:{neutral['text']}}}.badge{{fill:#fff;stroke:{neutral['text']};stroke-width:1.2}}.bt{{font-weight:bold}}"
-             f".l3{{font-weight:bold}}.node{{cursor:pointer}}")
+             f".node{{cursor:pointer}}")
     name = title if title else ov.title
     head = (f'<svg xmlns="http://www.w3.org/2000/svg" class="d2v-diagram" viewBox="0 0 {width:.0f} {height:.0f}" width="{width:.0f}" '
             f'height="{height:.0f}" data-notation-version="{_e(notation.get("version", ""))}" data-overlay="{_e(ov.id)}" role="img" '
