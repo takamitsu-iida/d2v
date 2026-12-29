@@ -25,7 +25,7 @@ class L2Notes:
     table: list[tuple[str, str]] = field(default_factory=list)     # 凡例の下の表
 
 
-def _circled(n: int) -> str:
+def circled(n: int) -> str:
     for lo, hi, base in ((1, 20, 0x2460), (21, 35, 0x3251), (36, 50, 0x32B1)):
         if lo <= n <= hi:
             return chr(base + n - lo)
@@ -94,7 +94,7 @@ def l2_notes(layer: LayerInfo | None, notation: _D) -> L2Notes:
         parts = []
         for p in text.split(" / "):
             if p.startswith("T "):
-                p = seen.setdefault(p, "T" + _circled(len(seen) + 1))
+                p = seen.setdefault(p, "T" + circled(len(seen) + 1))
             parts.append(p)
         out.refs[i] = " / ".join(parts)
     out.table = [(ref, _trunk(full)) for full, ref in seen.items()] + rows

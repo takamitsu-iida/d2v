@@ -16,7 +16,8 @@ from html import escape
 from typing import Any
 
 from d2v.diagram.ports import CHIP_CHAR, CHIP_H, chip_width, common_prefix, short_if
-from d2v.diagram.l2notes import l2_notes, text_width
+from d2v.diagram.l2notes import text_width
+from d2v.diagram.laynotes import layer_notes
 from d2v.diagram.layout import ICON_CY, NODE_H, NODE_W, Placement
 from d2v.diagram.semantics import Node, SiteGraph, natural_key
 
@@ -232,18 +233,17 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
     used: dict[str, set] = {"shape": set(), "link": set(), "zone": set(), "status": set(), "width": set()}
 
     out: list[str] = []
-    # レイヤーの文字 (機器の名前の下、最大 2 行)。はみ出す分だけ、機器の枠・段の区切り線・図の高さを下へ広げる
+    # レイヤーの文字 (機器の名前の下、最大 2 行)。はみ出す分だけ、機器の枠を下へ広げ、下の段を下げる
+    ln = layer_notes(layer, notation)         # 収まらない文字は印にして表へ。L2 は役割の印の札と、番号にしたトランクの VLAN
     names = {nid: _node_labels(pl, nid, g.nodes[nid], name_max) for nid in g.nodes if nid in pl.pos}
-    lay = {nid: _wrap(layer.nodes.get(nid, ""), 20, 2) if layer is not None else [] for nid in names}
+    lay = {nid: ln.nodes.get(nid, []) for nid in names}
     over = {nid: max(0.0, (45 if names[nid][1] else 32) + (len(lay[nid]) - 1) * 13 + 7 - (NODE_H / 2 + 2)) if lay[nid] else 0.0
             for nid in names}
-    grow = max(over.values(), default=0.0)
-    ln = l2_notes(layer, notation)            # L2: 役割の印の札と、番号にしたトランクの VLAN
     rows = pl.rows
-    pl, shift, pill_y = _room_for_pills(pl, ln.pills, names, lay, over)
+    pl, shift, pill_y = _room_below(pl, ln.pills, names, lay, over)
     # 段の名前 (左)
     for t, y, y_last in rows:
-        ly = shift(y_last + NODE_H / 2 + 14) + grow
+        ly = shift(y_last + NODE_H / 2 + 14)
         out.append(f'<text class="tier" x="{pl.origin_x + 12:.1f}" y="{shift(y) + 4:.1f}">{_e(g.tier_names.get(t, t))}</text>')
         out.append(f'<line class="tierline" x1="{pl.origin_x + 12:.1f}" y1="{ly:.1f}" x2="{pl.origin_x + pl.width - 20:.1f}" '
                    f'y2="{ly:.1f}"/>')
@@ -257,21 +257,23 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
     link_status = {str(k): str(v) for k, v in (overlay.get("@links") or {}).items()}
     status_pal = pal.get("status") or {}
     chips: dict[tuple[str, str], list[tuple[float, float, str]]] = {}     # (機器, 辺) → (x, y, インタフェース名)
-    placer = None
-    if pl.routing == "ortho":                 # 直交: 線の ID は、ほかの線・機器・文字に重ならない所に置く
-        from d2v.diagram.ortho import LabelPlacer, path_d
-        placer = LabelPlacer(pl.pos, pl.routes, pl.widths, NODE_W, NODE_H, {i: (lk.a, lk.b) for i, lk in enumerate(g.links)},
-                             below={nid: over[nid] for nid in ln.pills}, bounds=(pl.origin_x, pl.origin_x + max(pl.width, 560)))
 
     def ends_of(i: int, lk: Any) -> list[tuple[float, float]]:      # 枠を広げた機器の下から出す
         pts = pl.routes[i]
         return [(px, py + over[nid]) if over.get(nid) and nid in pl.pos and abs(py - (pl.pos[nid][1] + NODE_H / 2 - 2)) < 0.5
                 else (px, py) for (px, py), nid in zip(pts, [lk.a] + [""] * (len(pts) - 2) + [lk.b])]
 
+    placer = None
+    if pl.routing == "ortho":                 # 直交: 線の ID は、ほかの線・機器・文字に重ならない所に置く
+        from d2v.diagram.ortho import LabelPlacer, path_d
+        placer = LabelPlacer(pl.pos, {i: ends_of(i, lk) for i, lk in enumerate(g.links) if pl.routes.get(i)}, pl.widths,
+                             NODE_W, NODE_H, {i: (lk.a, lk.b) for i, lk in enumerate(g.links)},
+                             below=over, bounds=(pl.origin_x, pl.origin_x + max(pl.width, 560)))
+
     def texts_of(i: int, lk: Any, kind: str) -> tuple[str, str]:     # 線の ID など, レイヤーの値
         unk = (notation.get("line-width-unknown-label") or "?") if lk.mbps is None and kind != "management" else ""
         cnt = f" ×{lk.members}" if lk.members > 1 and kind != "lag" else ""
-        ltxt = ln.refs.get(i) or (_trim(layer.links[i], 26) if layer is not None and layer.links.get(i) else "")
+        ltxt = ln.refs.get(i) or (layer.links.get(i, "") if layer is not None else "")
         return f"{pl.link_ids.get(i, '')}{unk}{cnt}", ltxt
 
     spots: dict[int, tuple[float, float, str]] = {}
@@ -462,7 +464,7 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
     legend, lh = _legend(notation, used, zcol, pl.width, layer=(layer.layer, lcol, off) if layer is not None else None,
                          roles=ln.marks, table=ln.table)
     width = max(pl.width, 560)
-    height = pl.height + grow + lh + 20
+    height = pl.height + lh + 20
     style = (f"text{{font-family:{(notation.get('text') or {}).get('font', 'sans-serif')},'Noto Sans JP',sans-serif;"
              f"font-size:{FONT}px;fill:{neutral['text']}}}"
              f".tier{{fill:#666;font-weight:bold}}.tierline{{stroke:#e5e5e5;stroke-width:1}}"
@@ -477,18 +479,21 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
             f'<rect x="{pl.origin_x:.0f}" width="{width:.0f}" height="{height:.0f}" fill="#FFFFFF"/>')
     if title:
         head += f'<text x="{pl.origin_x + 12:.0f}" y="22" style="font-size:{FONT + 3}px;font-weight:bold">{_e(title)}</text>'
-    return head + "".join(out) + f'<g transform="translate({pl.origin_x:.0f},{pl.height + grow + 10:.1f})">{legend}</g></svg>'
+    return head + "".join(out) + f'<g transform="translate({pl.origin_x:.0f},{pl.height + 10:.1f})">{legend}</g></svg>'
 
 
 PILL_H, PILL_GAP = 14.0, 2.0
 
 
-def _room_for_pills(pl: Placement, pills: dict[str, list[str]], names: dict[str, tuple[str, str]], lay: dict[str, list[str]],
-                    over: dict[str, float]) -> tuple[Placement, Any, dict[str, float]]:
-    """役割の札を機器の名前の下に置く場所を空ける: 札のある段より下 (線・機器・区切り線) を、札の高さだけ下げる。
+def _room_below(pl: Placement, pills: dict[str, list[str]], names: dict[str, tuple[str, str]], lay: dict[str, list[str]],
+                over: dict[str, float]) -> tuple[Placement, Any, dict[str, float]]:
+    """レイヤーの文字と役割の札を機器の名前の下に置く場所を空ける: その段より下 (線・機器・区切り線) を、はみ出す高さだけ下げる。
     (下げた配置, y を下げる関数, 機器 → 札の上端)。over (機器の枠が下へ伸びた高さ) に札の分を足す。
     横の並びと段の順は変えないので、ほかのレイヤーの図と同じ配置に見える。保存する位置 (pl.positions) も変えない。"""
     room: dict[float, float] = {}
+    for nid, h in over.items():
+        if h > 0:
+            room[pl.pos[nid][1]] = max(room.get(pl.pos[nid][1], 0.0), h)
     off: dict[str, float] = {}
     for nid, ps in pills.items():
         if nid not in pl.pos:
@@ -496,7 +501,7 @@ def _room_for_pills(pl: Placement, pills: dict[str, list[str]], names: dict[str,
         off[nid] = (45 if names[nid][1] else 32) + 13 * (len(lay[nid]) - 1) + 5
         need = max(0.0, off[nid] + len(ps) * (PILL_H + PILL_GAP) + 3 - (NODE_H / 2 + 2))
         y = pl.pos[nid][1]
-        room[y] = max(room.get(y, 0.0), need - over[nid])
+        room[y] = max(room.get(y, 0.0), need)
         over[nid] = max(over[nid], need)
 
     def shift(y: float) -> float:
@@ -568,24 +573,12 @@ def _node_labels(pl: Placement, nid: str, n: Any, name_max: int) -> tuple[str, s
     return label1, label2
 
 
-def _wrap(text: str, width: int, lines: int) -> list[str]:
-    """「 · 」で区切った値を、機器の幅に収まる行に分ける (行が足りなければ最後を …)。"""
-    out: list[str] = []
-    for part in [p for p in text.split(" · ") if p]:
-        if out and len(out[-1]) + 3 + len(part) <= width:
-            out[-1] += " · " + part
-        else:
-            out.append(part)
-    if len(out) > lines:
-        out = out[:lines]
-        out[-1] = _trim(out[-1] + " …", width + 2)
-    return [_trim(t, width + 2) for t in out]
-
-
 def _fold(text: str, room: float) -> list[str]:
-    """「,」か空白で切って、幅 room に収まる行に分ける。"""
+    """幅 room に収まる行に分ける。値の並び (「, 」で区切る) は値の間で切り、それでも長い値は「,」か空白で切る。"""
     out = [""]
-    for tok in re.findall(r"[^, ]+[, ]*", text):
+    toks = [t for v in re.findall(r".+?(?:, |$)", text)
+            for t in ([v] if text_width(v, 6.6) <= room else re.findall(r"[^, ]+[, ]*", v))]
+    for tok in toks:
         if out[-1] and text_width(out[-1] + tok, 6.6) > room:
             out.append("")
         out[-1] += tok
@@ -670,13 +663,18 @@ def _legend(notation: _D, used: dict[str, set], zcol: dict[str, str], width: flo
         cells.append((f'<circle r="7.5" fill="#fff" stroke="#000"/><text class="bt" y="4">{_e(marks.get(s, {}).get("badge", "?"))}</text>',
                       _STATUS_NAMES.get(s, s)))
     per_row = max(1, int((max(width, 560) - 24) // col_w))
-    for i, (g, lab) in enumerate(cells):
+    i = 0                                     # 次の升目。隣の見本に掛かる長い名前は 2 升以上使う
+    for g, lab in cells:
+        span = min(per_row, max(1, math.ceil((text_width(lab, 6.6) + 44) / col_w)))
+        if i % per_row + span > per_row:
+            i += per_row - i % per_row
         cx, cy = x + (i % per_row) * col_w + 20, y + 14 + (i // per_row) * 26
         items.append(f'<g transform="translate({cx},{cy})">{g}</g><text x="{cx + 24}" y="{cy + 4}">{_e(lab)}</text>')
-    rows = (len(cells) + per_row - 1) // per_row
+        i += span
+    rows = (i + per_row - 1) // per_row
     h = y + 14 + rows * 26 + 8
+    tx = x + max([28.0, *(text_width(name, 7.6) + 9 for name, _ in table or [])])      # 中身の左端をそろえる
     for name, text in table or []:
-        tx = x + max(28.0, text_width(name, 6.6) + 10)
         room = max(width, 560) - 24 - tx
         for k, line in enumerate(_fold(text, room)):
             items.append((f'<text x="{x}" y="{h:.1f}" style="font-weight:bold">{_e(name)}</text>' if k == 0 else "")

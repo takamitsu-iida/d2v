@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from d2v.diagram.l2notes import l2_notes
+from d2v.diagram.laynotes import layer_notes
 from d2v.diagram.layout import ICON_CY
 from d2v.diagram.semantics import NO_FLOOR, SiteGraph, floor_of, natural_key
 from d2v.diagram.svg import FONT, STATUS_ORDER, _bw_text, _e, _icon, _legend, _pills, _shape_key, _trim, _width
@@ -124,7 +124,7 @@ def render_floors(g: SiteGraph, notation: _D, *, overlay: dict[str, Any] | None 
     back: dict[tuple[str, str], int] = {}
     side: dict[float, list[str]] = {}
 
-    ln = l2_notes(layer, notation)            # L2: 役割の印の札と、番号にしたトランクの VLAN
+    ln = layer_notes(layer, notation, width=26, lines=1)     # 収まらない文字は印にして表へ (2D と同じ)
 
     # 線 (面の上に、機器の下に)
     for li, lk in enumerate(g.links):
@@ -188,7 +188,7 @@ def render_floors(g: SiteGraph, notation: _D, *, overlay: dict[str, Any] | None 
             pts = [(x1, y1), (x2, y2)]
         d = "M" + " L".join(f"{px:.1f},{py:.1f}" for px, py in pts)
         mx, my = _mid(pts)
-        lab = (f'<text class="ly" x="{mx + 6:.1f}" y="{my - 4:.1f}" fill="{lcol}">{_e(ln.refs.get(li) or _trim(layer.links[li], 26))}</text>'
+        lab = (f'<text class="ly" x="{mx + 6:.1f}" y="{my - 4:.1f}" fill="{lcol}">{_e(ln.refs.get(li) or layer.links[li])}</text>'
                if layer is not None and layer.links.get(li) else "")
         tip = f"{lk.id}: {lk.a} {lk.a_if} — {lk.b} {lk.b_if}".strip() + (f" {_bw_text(lk.mbps)}" if lk.mbps else "") \
             + (f" {layer.links[li]}" if li in ln.refs else "")
@@ -229,8 +229,8 @@ def render_floors(g: SiteGraph, notation: _D, *, overlay: dict[str, Any] | None 
                 if n.kind == "aggregate" else "") + _icon(shapes.get(sk) or {}, cx, cy + ICON_CY)
         name = n.name if n.kind != "device" else nid
         stroke = (lcol if nid in layer.nodes else off) if layer is not None else neutral["frame"]
-        lyl = (f'<text class="ly lyn" x="{cx:.1f}" y="{cy + 32:.1f}" fill="{lcol}">{_e(_trim(layer.nodes[nid], 28))}</text>'
-               if layer is not None and layer.nodes.get(nid) else "")
+        lyl = (f'<text class="ly lyn" x="{cx:.1f}" y="{cy + 32:.1f}" fill="{lcol}">{_e(" · ".join(ln.nodes[nid]))}</text>'
+               if ln.nodes.get(nid) else "")
         out.append(f'<g class="node" {attrs}><title>{_e(nid)}{(" (" + _e(n.name) + ")") if n.name and n.name != nid else ""}{_e("".join(chr(10) + t for t in ln.tips.get(nid, [])))}</title>'
                    f'<g class="icon" stroke="{stroke}" color="{stroke}" fill="{neutral["fill"]}" stroke-width="1.8">{icon}</g>{badge}'
                    f'<text class="nl" x="{cx:.1f}" y="{cy + 19:.1f}">{_e(_trim(name, 22))}</text>{lyl}{_pills(ln.pills.get(nid, []), cx, cy + (37 if lyl else 24), lcol)}</g>')

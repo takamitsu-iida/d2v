@@ -16,11 +16,21 @@ import ipaddress
 from dataclasses import dataclass, field
 from typing import Any
 
+from d2v.diagram.ports import short_if
 from d2v.diagram.semantics import SiteGraph, natural_key
 
 _D = dict[str, Any]
 LAYERS = ("l2", "l3", "routing")
 LAYER_NAMES = {"l2": "L2 (VLAN)", "l3": "L3 (サブネット)", "routing": "ルーティング"}
+
+
+@dataclass(frozen=True)
+class Detail:
+    """機器に添える値 1 つ。図に収まらないとき、tag を印に、full を表に書く (laynotes.py)。"""
+    text: str                 # 図に直接書く文字 (LayerInfo.nodes の「 · 」の間と同じ)
+    tag: str                  # 印の名前 (SVI・HSRP)
+    full: str                 # 中身の全部
+    lossy: bool = False       # text だけでは中身が欠ける (必ず印と表にする)
 
 
 @dataclass
@@ -31,6 +41,7 @@ class LayerInfo:
     sessions: list[tuple[str, str, str]] = field(default_factory=list)   # (機器, 機器, 文字) 点線
     marks: dict[str, list[_D]] = field(default_factory=dict)     # 機器 → 役割の印 (呼び出し側が渡す。l2notes.py)
     undecided: list[_D] = field(default_factory=list)            # 印を決められなかったもの (同上)
+    details: dict[str, list[Detail]] = field(default_factory=dict)       # 機器 → 文字の中身 (無いものは文字がそのまま中身)
 
     @property
     def empty(self) -> bool:
@@ -121,6 +132,14 @@ def _net(a: _D) -> str:
         return ""
 
 
+def _addr(a: _D) -> str:
+    return f"{a['ip-address']}/{a['prefix-length']}" if a.get("prefix-length") is not None else str(a["ip-address"])
+
+
+def _if_name(f: str) -> str:
+    return f"VLAN {f[4:]}" if f.lower().startswith("vlan") and f[4:].isdigit() else short_if(f)
+
+
 def _l3(nm: _D, g: SiteGraph) -> LayerInfo:
     info = LayerInfo("l3")
     addrs = _addrs(nm)
@@ -134,28 +153,34 @@ def _l3(nm: _D, g: SiteGraph) -> LayerInfo:
                         nets.append(n)
                     info.nodes.setdefault(d, "")
         if nets:
-            info.links[i] = " / ".join(nets[:2]) + (" …" if len(nets) > 2 else "")
-    svi: dict[str, list[int]] = {}
+            info.links[i] = " / ".join(nets)
+    svi: dict[str, dict[int, list[str]]] = {}
     lo: dict[str, list[str]] = {}
     for (d, f), xs in addrs.items():
         if d not in g.nodes:
             continue
         if f.lower().startswith("vlan") and f[4:].isdigit():
-            svi.setdefault(d, []).append(int(f[4:]))
+            svi.setdefault(d, {})[int(f[4:])] = [_addr(a) for a in xs if a.get("ip-address")]
         elif f.lower().startswith("loopback") and xs:
-            lo.setdefault(d, []).append(f"Lo{f[8:]} {xs[0].get('ip-address')}")
+            lo.setdefault(d, []).extend(f"Lo{f[8:]} {a.get('ip-address')}" for a in xs)
     for dv in (nm.get("physical-layer") or {}).get("device") or []:
         d, v = str(dv.get("device-id")), dv.get("loopback")
         if d in g.nodes and isinstance(v, str) and d not in lo:
             lo[d] = [f"Lo {v}"]
-    fh: dict[str, list[str]] = {}
+    fh: dict[str, dict[str, list[tuple[str, str]]]] = {}               # 機器 → 方式 → (インタフェース, 仮想 IP)
     for x in (nm.get("layer3-layer") or {}).get("first-hop-redundancy") or []:
         d = str(x.get("device-id"))
         if d in g.nodes:
-            fh.setdefault(d, []).append(f"{str(x.get('protocol') or 'fhrp').upper()} {x.get('virtual-ip-address')}")
+            fh.setdefault(d, {}).setdefault(str(x.get("protocol") or "fhrp").upper(), []).append(
+                (_if_name(str(x.get("interface-id") or "")), str(x.get("virtual-ip-address") or "(仮想 IP なし)")))
     for d in sorted(set(svi) | set(lo) | set(fh), key=natural_key):
-        parts = ([f"SVI {vlan_text(svi[d])}"] if d in svi else []) + lo.get(d, [])[:1] + fh.get(d, [])[:1]
-        info.nodes[d] = " · ".join(parts)
+        ds = [Detail(f"SVI {vlan_text(list(svi[d]))}", "SVI",
+                     ", ".join(f"VLAN {v} {' '.join(svi[d][v]) or '(アドレスなし)'}" for v in sorted(svi[d])))] if d in svi else []
+        ds += [Detail(t, "Lo", t.removeprefix("Lo ")) for t in lo.get(d, [])]
+        ds += [Detail(f"{proto} {','.join(ip for _, ip in vs)}", proto, ", ".join(f"{f} {ip}".strip() for f, ip in sorted(vs, key=lambda v: natural_key(v[0]))))
+               for proto, vs in fh.get(d, {}).items()]
+        info.nodes[d] = " · ".join(x.text for x in ds)
+        info.details[d] = ds
     return info
 
 
@@ -206,7 +231,7 @@ def _routing(nm: _D, g: SiteGraph) -> LayerInfo:
             parts.append("SRv6")
         info.nodes[d] = " · ".join(parts)
     seen: set[tuple[str, str]] = set()
-    ext: dict[str, list[str]] = {}
+    ext: dict[str, dict[str, list[tuple[str, str]]]] = {}              # 機器 → iBGP・eBGP → (相手のアドレス, AS)
     for x in l3.get("routing-config") or []:
         d = str(x.get("device-id"))
         if d not in g.nodes:
@@ -221,7 +246,7 @@ def _routing(nm: _D, g: SiteGraph) -> LayerInfo:
                     seen.add(key)
                     info.sessions.append((key[0], key[1], kind))
             else:
-                ext.setdefault(d, []).append(f"{kind}→AS{pas}")
+                ext.setdefault(d, {}).setdefault(kind, []).append((str(nb.get("neighbor-address") or ""), f"AS{pas}"))
     for s in l3.get("bgp-session") or []:
         eps = [str(e.get("device-id")) for e in s.get("endpoint") or []]
         if len(eps) == 2 and all(e in g.nodes for e in eps):
@@ -230,7 +255,10 @@ def _routing(nm: _D, g: SiteGraph) -> LayerInfo:
                 seen.add(key)
                 info.sessions.append((key[0], key[1], "iBGP" if s.get("type") == "ibgp" else "eBGP"))
     for d, xs in ext.items():
-        info.nodes[d] = " · ".join(x for x in (info.nodes.get(d, ""), xs[0] + (f" ほか {len(xs) - 1}" if len(xs) > 1 else "")) if x)
+        ds = [Detail(f"{kind}→{ps[0][1]}" + (f" ほか {len(ps) - 1}" if len(ps) > 1 else ""), kind,
+                     ", ".join(f"{ip} ({pas})".strip() for ip, pas in ps), lossy=len(ps) > 1) for kind, ps in xs.items()]
+        info.nodes[d] = " · ".join(x for x in (info.nodes.get(d, ""), *(x.text for x in ds)) if x)
+        info.details[d] = ds
     _sdwan(nm, g, info)
     return info
 
@@ -298,7 +326,7 @@ def _vrf(nm: _D, g: SiteGraph, name: str) -> LayerInfo:
                             nets.append(n)
         if not hit:
             continue
-        info.links[i] = " / ".join(nets[:2]) + (" …" if len(nets) > 2 else "")
+        info.links[i] = " / ".join(nets)
         for d in (lk.a, lk.b):
             if d in pe:
                 continue
