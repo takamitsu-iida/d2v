@@ -23,13 +23,15 @@ from d2v.diagram.layers import LAYERS, LayerInfo, annotate, vrf_names
 from d2v.diagram.floors import floor_buildings, render_floors
 from d2v.diagram.concept import concept_graph, render_concept
 from d2v.diagram.wide import render_wide, wide_graph, wide_sites
+from d2v.diagram.overlays import overlay_views, render_overlay
 from d2v.diagram.layout import Placement, layout
 from d2v.diagram.metrics import measure, stability
 from d2v.diagram.semantics import NO_FLOOR, NO_SITE, NO_ZONE, SiteGraph, device_sites, floor_of, restrict_floor, build, neighborhood, restrict, site_ids, zone_overview, zones
 from d2v.diagram.svg import render_svg
 
 __all__ = ["Diagram", "load_notation", "render", "views", "site_ids", "stability", "build", "layout", "measure",
-           "NO_ZONE", "NO_SITE", "LAYERS", "has_layer", "device_sites", "vrf_names", "layers_of", "floor_views", "NO_FLOOR", "wide_sites", "wide_graph", "concept_graph", "has_concept"]
+           "NO_ZONE", "NO_SITE", "LAYERS", "has_layer", "device_sites", "vrf_names", "layers_of", "floor_views", "NO_FLOOR", "wide_sites", "wide_graph", "concept_graph", "has_concept",
+           "overlay_views"]
 
 REQUIRED = ("version", "tiers", "shapes", "palettes", "links", "line-width")
 
@@ -72,7 +74,7 @@ def render(model: dict, *, notation: dict, site: str | None = None, overlay: dic
            positions: dict | None = None, aggregate: bool = True, title: str | None = None,
            view: str = "site", zone: str | None = None, device: "str | list[str] | None" = None, layer: str | None = None,
            building: str | None = None, floor: str | None = None, hops: int = 1, notes: dict | None = None,
-           routing: str | None = None) -> Diagram:
+           routing: str | None = None, overlay_id: str | None = None) -> Diagram:
     """拠点の図を描く。site を省くとモデルの機器すべて。view="zones" はゾーンの概要、view="zone" は 1 つのゾーン、
     view="device" は機器 device と直につながる相手 (段 3。端末はまとめない)。device に複数の機器、hops に 0 か 2 以上を
     渡すと、その機器たちから hops 本の線でたどれる相手まで (エディタのフォーカスプレビュー)。
@@ -80,6 +82,8 @@ def render(model: dict, *, notation: dict, site: str | None = None, overlay: dic
     添える文字 ({"subnets": {サブネット: 文字}, "nodes": {機器: 文字}}。layers.annotate)。
     view="floors" はフロアの 2.5D (floors.py。位置は保存しない)、view="floor" は building・floor の 1 フロアの 2D。
     view="wide" は広域の図 (段 1。拠点と回線。wide.py)。
+    view="overlay" はオーバーレイの図 (overlays.py)。overlay_id は overlay_views が返す ID (overlay:<ID>・vrf:<名前>・evpn)。
+    引数の overlay (機器の状態) とは別のもの。
     routing は線の引き方: "straight" (斜めの直線。既定)・"ortho" (直交。実験。ortho.py)・"auto" (描く線が
     少なければ直交、多ければ直線。layout.layout)。省くと規約の layout.routing。auto の閾値は規約の layout.auto-max-links
     (無ければ 25)。auto のとき、選んだ方式と根拠は metrics の routing・routing_auto に入る。"""
@@ -92,6 +96,11 @@ def render(model: dict, *, notation: dict, site: str | None = None, overlay: dic
         svg, warn, wg = render_wide(model, notation, overlay=overlay, title=title or "")
         return Diagram(svg=svg, positions={}, metrics={"nodes": len(wg["nodes"]), "links": len(wg["drops"]) + len(wg["direct"]),
                                                       "networks": len(wg["networks"])},
+                       warnings=warn, notation_version=str(notation.get("version", "")), graph=None)
+    if view == "overlay":          # オーバーレイ (overlays.py)。モデル全体から描く (site は使わない)
+        svg, warn, ov = render_overlay(model, notation, overlay_id or "", overlay=overlay, title=title)
+        return Diagram(svg=svg, positions={}, metrics={"nodes": len(ov.ends) + len(ov.transit), "links": len(ov.drops) + len(ov.links),
+                                                      "tunnels": len(ov.tracks)},
                        warnings=warn, notation_version=str(notation.get("version", "")), graph=None)
     g = build(model, notation, site=site, aggregate=aggregate and view != "device")
     if view == "floors":

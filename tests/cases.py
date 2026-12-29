@@ -12,7 +12,7 @@ from typing import Any, Iterator
 
 import yaml
 
-from d2v.diagram import layers_of, site_ids, views
+from d2v.diagram import layers_of, overlay_views, site_ids, views
 
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ROOT / "yang" / "examples"
@@ -43,6 +43,8 @@ def cases(notation: dict, routings: tuple[str | None, ...] = ("straight", "ortho
                     for r in routings:
                         key = "/".join([name, v["key"], layer or "-", r or "notation"])
                         yield key, m, {**kw, **({"layer": layer} if layer else {}), **({"routing": r} if r else {})}
+        for v in overlay_views(m):                         # オーバーレイの図。線の引き方・レイヤーは無い
+            yield f"{name}/{v['key']}/-/-", m, {"view": "overlay", "overlay_id": v["overlay_id"]}
 
 
 def normalize(svg: str) -> str:

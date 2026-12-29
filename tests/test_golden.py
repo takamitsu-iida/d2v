@@ -73,6 +73,11 @@ def _images() -> dict[str, tuple[dict, dict]]:
         "sample_topology_large_focus-spine-01-1hop.svg": (lg, {"routing": "auto", "view": "device", "device": "spine-01",
                                                                "hops": 1, "title": "spine-01 の周り (1 ホップ)"}),
     }
+    for f, name, oid, title in (("sample_ipsec_cisco_overlay.ipsec-main", "ipsec_cisco", "overlay:ipsec-main", "拠点間 VPN"),
+                                ("sample_srv6_lab_overlay.vrf.CUST-A", "srv6_lab", "vrf:CUST-A", "L3VPN CUST-A"),
+                                ("sample_evpn_irb_overlay.evpn", "evpn_irb", "evpn", "EVPN VXLAN"),
+                                ("sample_sdwan_lab_overlay.sdwan-main", "sdwan_lab", "overlay:sdwan-main", "SD-WAN")):
+        out[f"{f}.svg"] = (ms[name], {"view": "overlay", "overlay_id": oid, "title": f"オーバーレイ {title}"})
     for v in views(lg, notation=NOTATION):
         if v.get("view") == "zone":
             z = v["zone"]

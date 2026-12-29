@@ -82,12 +82,13 @@ class D2VJobRequest(BaseModel):
     focus: list[str] | None = None
     hops: int = Field(1, ge=0, le=5)
     zone: list[str] | None = None
+    overlay: list[str] | None = Field(None, description="オーバーレイの図だけを描く。ID のリスト（空なら全部）")
 
     def to_options(self) -> dict:
         return {
             "notation": Path(self.notation) if self.notation else None, "routing": self.routing or None,
             "site": self.site or None, "no_split": self.no_split, "no_aggregate": self.no_aggregate,
-            "focus": self.focus, "hops": self.hops, "zone": self.zone,
+            "focus": self.focus, "hops": self.hops, "zone": self.zone, "overlay": self.overlay,
         }
 
 
@@ -318,6 +319,7 @@ class DiagramPreviewRequest(BaseModel):
     device: str | None = None
     site: str | None = None
     layer: str | None = None
+    overlay_id: str | None = None
     notation: str | None = None
     routing: str | None = None
 

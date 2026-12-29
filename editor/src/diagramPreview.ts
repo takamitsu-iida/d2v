@@ -26,6 +26,7 @@ interface DiagramPreviewResponse {
   device_site: Record<string, string>;
   warnings: string[];
   message: string | null;
+  overlay_id?: string | null;
   layers: string[];
   spans: Span[];
 }
@@ -114,7 +115,7 @@ export class DiagramPreviewPanel {
   /** 人が選んだレイヤー (undefined はカーソルに任せる、"" はなし)。 */
   private layer: string | undefined;
   /** 図を固定しているときの、固定した図。 */
-  private pinned: { view: string | null; device: string | null; site: string | null } | null = null;
+  private pinned: { view: string | null; device: string | null; site: string | null; overlay_id: string | null } | null = null;
   private timer: NodeJS.Timeout | undefined;
   private notified = false;
 
@@ -297,7 +298,7 @@ export class DiagramPreviewPanel {
         this.schedule(true);
         break;
       case "pin":
-        this.pinned = m.value ? { view: m.view ?? null, device: m.device ?? null, site: m.site ?? null } : null;
+        this.pinned = m.value ? { view: m.view ?? null, device: m.device ?? null, site: m.site ?? null, overlay_id: m.overlay_id ?? null } : null;
         this.schedule(true);
         break;
       case "refresh":

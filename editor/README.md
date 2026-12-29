@@ -35,7 +35,8 @@ npm run install-local       # d2v-editor.vsix を作って、ふだんの VS Cod
 
 - カーソルの場所で図が変わります: 機器 → 機器の周り、接続 → 1 つ目の端の周り (両端を強調)、
   layer2-layer / layer3-layer の項目 → 機器の周りに L2 / L3 / routing のレイヤー、
-  `sites/site` → その拠点の図、`sites/site-type` → 構想の図、`sites` の region・circuit・overlay → 広域の図
+  `sites/site` → その拠点の図、`sites/site-type` → 構想の図、`sites` の region・circuit → 広域の図、
+  `sites/overlay`・`layer3-layer/vrf`・`evpn-vxlan` → オーバーレイの図 (トンネルと、それを運ぶ網)
 - 図の機器・拠点・拠点の型・回線をクリックすると、その定義の行へ移ります (型紙から作った機器は拠点の行へ)
 - レイヤーを選ぶ (カーソルに任せる / なし / l2・l3・routing・vrf:…)、「図を固定」でカーソルを動かしても図を変えない
 - 「線」で線の引き方を選ぶ (規約のまま / 直線 / 直交 / auto)。選んだ値は設定 `d2v.routing` に保存され、フォーカスプレビューと共通

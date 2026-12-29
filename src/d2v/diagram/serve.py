@@ -2,7 +2,7 @@
 
     python -m d2v.diagram.serve --notation <notation.yaml> [--port 8001] [--routing straight|ortho|auto]
 
-    POST /api/diagram/preview  {"yaml_text", "line", "model"?, "view"?, "device"?, "site"?, "layer"?, "notation"?, "routing"?}
+    POST /api/diagram/preview  {"yaml_text", "line", "model"?, "view"?, "device"?, "site"?, "layer"?, "overlay_id"?, "notation"?, "routing"?}
     POST /api/focus/preview    {"yaml_text", "line"?, "focus"?, "hops"?, "model"?, "notation"?, "routing"?} (フォーカスプレビュー)
                                → preview.preview の結果 (JSON)
     GET  /api/health           → {"ok": true, "notation": …, "code": 起動したときのコードの印, "code_now": 今の印}
@@ -93,7 +93,8 @@ def handle(req: dict, default_notation: str | None, kind: str = "diagram", routi
                                   focus_ids=fids or None, model=model)
     return 200, preview.preview(text, int(line) if line else None, notation=notation, model=model,
                                 view=req.get("view") or None, device=req.get("device") or None,
-                                site=req.get("site") or None, layer=req.get("layer"))
+                                site=req.get("site") or None, layer=req.get("layer"),
+                                overlay_id=req.get("overlay_id") or None)
 
 
 def make_handler(default_notation: str | None, routing: str | None = None):

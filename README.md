@@ -127,6 +127,7 @@ python main.py --input examples/sample_topology_small.yaml
   --focus DEVICE_ID [...]     注目ノードから --hops ホップ以内の機器だけを描く
   --hops N                    --focus 指定時に何ホップ先まで含めるか（デフォルト: 1）
   --zone ZONE [ZONE ...]      指定したゾーンの図だけを描く（ゾーンごとに 1 枚）
+  --overlay [OVERLAY ...]     オーバーレイの図だけを描く（省略すると、構成図と一緒に描く）
   --precheck                  作図前に design lint を行い、error があれば描かない
 ```
 
@@ -168,6 +169,27 @@ python main.py -i examples/sample_topology_large.yaml --focus spine-01 --hops 2 
 python main.py -i examples/sample_topology_large.yaml --focus spine-01 spine-02   # 2 台の周りの和集合
 python main.py -i examples/sample_topology_large.yaml --focus spine-01 spine-02 --hops 0   # 指定した機器だけ
 ```
+
+<br>
+
+### オーバーレイの図（`--overlay`）
+
+IPsec・SD-WAN・L3VPN（SRv6）・EVPN VXLAN がモデルにあれば、構成図のほかに、オーバーレイ 1 つにつき 1 枚の図を描きます。真ん中に終端の機器、**上にオーバーレイ（トンネル）**、**下にアンダーレイ（トンネルを運ぶ網）**を置くので、論理のつなぎ方と実際に通る網を 1 枚で見比べられます。
+
+```bash
+python main.py -i yang/examples/sample_ipsec_cisco.yaml                       # 構成図とオーバーレイの図
+python main.py -i yang/examples/sample_ipsec_cisco.yaml --overlay             # オーバーレイの図だけ（全部）
+python main.py -i yang/examples/sample_srv6_lab.yaml --overlay vrf:CUST-A     # 1 つだけ
+```
+
+| ID | モデルの場所 | 上（オーバーレイ） | 下（アンダーレイ） |
+|----|--------------|--------------------|--------------------|
+| `<overlay-id>` | `sites/overlay`（IPsec・GRE・DMVPN） | トンネル 1 本ずつ。口の名前・アドレス・経路の知り方 | `underlay` の網への回線 |
+| `<overlay-id>` | `sites/overlay`（SD-WAN） | 網の色ごとに 1 本の線路 | `underlay` の網への回線 |
+| `vrf:<名前>` | `layer3-layer/vrf`（RT の合う PE が 2 台以上） | VRF の線路。PE に RD・SRv6 のロケーター | PE の間の機器と線 |
+| `evpn` | `evpn-vxlan` | VNI ごとに 1 本の線路 | VTEP の間の機器と線 |
+
+線路と縦の線は、点（ハブは菱形）のある所だけでつながります。`tunnel` の行が無い組は、`topology` と `member` から線を引きます（名前とアドレスは出ません）。トンネルが 12 本を超えると 1 本の線路に、終端が 12 を超えると同じ条件の終端を ×N にまとめます。
 
 <br><br>
 
@@ -219,6 +241,20 @@ python main.py -i examples/sample_topology_small.yaml --notation tests/fixtures/
 `--focus spine-01` で、spine-01 と、直につながる相手だけを描きます。
 
 ![spine-01 の周りの図](images/sample_topology_large_focus-spine-01-1hop.svg)
+
+### オーバーレイの図
+
+拠点間の IPsec VPN（`yang/examples/sample_ipsec_cisco.yaml`）です。
+
+![IPsec VPN の図](images/sample_ipsec_cisco_overlay.ipsec-main.svg)
+
+L3VPN over SRv6（`yang/examples/sample_srv6_lab.yaml`）です。
+
+![L3VPN over SRv6 の図](images/sample_srv6_lab_overlay.vrf.CUST-A.svg)
+
+EVPN VXLAN（`yang/examples/sample_evpn_irb.yaml`）です。SD-WAN の例は [sdwan-main](images/sample_sdwan_lab_overlay.sdwan-main.svg) にあります。
+
+![EVPN VXLAN の図](images/sample_evpn_irb_overlay.evpn.svg)
 
 <br><br>
 
@@ -274,7 +310,7 @@ d2v/
 │   │   ├── ports.py               ← ポートのチップと出口の間隔
 │   │   ├── svg.py                 ← SVG の描画
 │   │   ├── metrics.py             ← 物差し
-│   │   ├── layers.py / floors.py / wide.py / concept.py  ← レイヤー・フロア・広域・構想の図
+│   │   ├── layers.py / floors.py / wide.py / concept.py / overlays.py  ← レイヤー・フロア・広域・構想・オーバーレイの図
 │   │   ├── preview.py / serve.py  ← エディタのプレビュー用の軽いサーバー
 │   │   └── synth.py
 │   ├── config.py                  ← pydantic-settings による設定管理

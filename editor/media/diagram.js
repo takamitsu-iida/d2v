@@ -10,7 +10,7 @@
   const routingSel = document.getElementById("routing");
   let current = null;
 
-  const VIEW_JA = { device: "機器の周り", site: "拠点", concept: "構想 (拠点の型)", wide: "広域" };
+  const VIEW_JA = { device: "機器の周り", site: "拠点", concept: "構想 (拠点の型)", wide: "広域", overlay: "オーバーレイ" };
 
   const prev = vscode.getState();
   if (prev && prev.svg) {
@@ -22,6 +22,7 @@
   pin.addEventListener("change", () => vscode.postMessage({
     type: "pin", value: pin.checked,
     view: current && current.view, device: current && current.device, site: current && current.site,
+    overlay_id: current && current.overlay_id,
   }));
   document.getElementById("refresh").addEventListener("click", () => vscode.postMessage({ type: "refresh" }));
 
@@ -45,7 +46,7 @@
     pin.checked = !!m.pinned;
     routingSel.value = m.routing || "";
     setLayers(d.layers || [], m.layerChosen);
-    const what = [VIEW_JA[d.view] || d.view || "", d.device || d.site || ""].filter(Boolean).join(": ");
+    const what = [VIEW_JA[d.view] || d.view || "", d.device || d.site || (d.overlay_id || "").replace(/^overlay:/, "")].filter(Boolean).join(": ");
     viewEl.textContent = what + (d.layer ? ` ・ レイヤー ${d.layer}` : "");
     const notes = [];
     if (m.expand) notes.push(m.expand);

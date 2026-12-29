@@ -8,7 +8,8 @@
 - physical-layer/device の中 → その機器の周りの図 (view="device")
 - physical-connection の中 → 1 つ目の端の機器の周りの図 (両端を focus に)
 - layer2-layer / layer3-layer の device-id のある項目 → その機器の周りの図に L2 / L3 / routing のレイヤー
-- sites/site の中 → その拠点の図。sites/site-type の中 → 構想の図。sites の region・circuit・overlay → 広域の図
+- sites/site の中 → その拠点の図。sites/site-type の中 → 構想の図。sites の region・circuit → 広域の図
+- sites/overlay・layer3-layer/vrf・evpn-vxlan の中 → そのオーバーレイの図 (描けないオーバーレイは広域、VRF はモデル全体)
 - それ以外 → 決めない (view=None。拡張は前の図のままにする)
 
 拠点の型紙 (site-type/template) の展開は d2v ではしない。使う側 (configbrain の `cb model expand --json`) が展開した
@@ -20,7 +21,7 @@ from typing import Any
 
 import yaml
 
-from d2v.diagram import has_concept, has_layer, render
+from d2v.diagram import has_concept, has_layer, overlay_views, render
 from d2v.diagram.semantics import device_sites
 
 LAYER_OF = {"layer2-layer": "l2", "layer3-interface-config": "l3", "first-hop-redundancy": "l3", "routing-config": "routing"}
@@ -85,6 +86,12 @@ def spans(text: str) -> tuple[list[dict], dict[str, dict[str, int]]]:
             did = _scalar(it, "device-id")
             if did:
                 add(it, context=key, device=did, focus=[did], layer=LAYER_OF[key])
+    for it in _items(_get(l3, "vrf")):
+        if _scalar(it, "name"):
+            add(it, context="vrf", overlay_id=f"vrf:{_scalar(it, 'name')}", focus=[])
+    ev = _get(nm, "evpn-vxlan")
+    if isinstance(ev, yaml.MappingNode):
+        add(ev, context="evpn", overlay_id="evpn", focus=[])
     sites = _get(nm, "sites")
     for key, (idk, kind) in SITE_KEYS.items():
         for it in _items(_get(sites, key)):
@@ -114,19 +121,22 @@ def resolve(text: str, line: int) -> dict:
         return {"view": "site", "site": s["site"], "context": ctx, "focus": []}
     if ctx == "site-type":
         return {"view": "concept", "site_type": s["site_type"], "context": ctx, "focus": []}
-    if ctx in ("region", "circuit", "overlay"):
+    if ctx in ("overlay", "vrf", "evpn"):
+        return {"view": "overlay", "context": ctx, "focus": [], "overlay_id": s.get("overlay_id") or f"overlay:{s['overlay']}"}
+    if ctx in ("region", "circuit"):
         return {"view": "wide", "context": ctx, "focus": [], ctx: s.get(ctx)}
     return {"view": "device", "device": s["device"], "layer": s.get("layer"), "context": ctx, "focus": s["focus"]}
 
 
 def preview(text: str, line: int | None, *, notation: dict, model: dict | None = None, view: str | None = None,
-            device: str | None = None, site: str | None = None, layer: str | None = None) -> dict:
-    """図を描く。view・device・site・layer を渡せばカーソルより優先 (拡張のボタン・前の図の続き)。
+            device: str | None = None, site: str | None = None, layer: str | None = None,
+            overlay_id: str | None = None) -> dict:
+    """図を描く。view・device・site・layer・overlay_id を渡せばカーソルより優先 (拡張のボタン・前の図の続き)。
     返す: {"svg", "view", "device", "site", "layer", "focus", "context", "lines", "device_site", "warnings", "message",
     "layers" (描けるレイヤー), "spans" (ブロックの行。拡張が同じブロックの中の移動で描き直さないため)}。
     svg が None のときは message に理由 (拡張は前の図を残す)。"""
     sp, lines = spans(text)
-    base: dict[str, Any] = {"svg": None, "view": None, "device": None, "site": None, "layer": None, "focus": [],
+    base: dict[str, Any] = {"svg": None, "view": None, "device": None, "site": None, "layer": None, "overlay_id": None, "focus": [],
                             "context": "none", "lines": lines, "device_site": {}, "warnings": [], "message": None,
                             "layers": [], "spans": [{"start": x["start"], "end": x["end"]} for x in sp]}
     if model is None:
@@ -140,7 +150,8 @@ def preview(text: str, line: int | None, *, notation: dict, model: dict | None =
         return base
     where = resolve(text, line) if line else {"view": None, "focus": [], "context": "none"}
     if view:
-        where = {**where, "view": view, "device": device or where.get("device"), "site": site or where.get("site")}
+        where = {**where, "view": view, "device": device or where.get("device"), "site": site or where.get("site"),
+                 "overlay_id": overlay_id or where.get("overlay_id")}
     if layer is not None:
         where["layer"] = layer or None
     if not where.get("view"):
@@ -148,7 +159,13 @@ def preview(text: str, line: int | None, *, notation: dict, model: dict | None =
         nsite = len(((model["network-model"].get("sites") or {}).get("site")) or [])
         if nsite > 12:
             where["view"] = "wide"
-    base.update({k: where.get(k) for k in ("view", "device", "site", "layer", "focus", "context")})
+    if where["view"] == "overlay":        # 描けないもの (終端が 1 つ、RT の合わない VRF など) は、EVPN か、広域・モデル全体の図に
+        able = {v["overlay_id"] for v in overlay_views(model)}
+        if where.get("overlay_id") not in able:
+            evpn = where.get("context") == "vrf" and "evpn" in able
+            where.update(view="overlay" if evpn else "wide" if where.get("context") == "overlay" else "site",
+                         overlay_id="evpn" if evpn else None)
+    base.update({k: where.get(k) for k in ("view", "device", "site", "layer", "overlay_id", "focus", "context")})
     base["focus"] = base["focus"] or []
     ds, _ = device_sites(model)
     base["device_site"] = ds
@@ -181,6 +198,8 @@ def preview(text: str, line: int | None, *, notation: dict, model: dict | None =
             d = render(model, notation=notation, view="concept")
         elif v == "wide":
             d = render(model, notation=notation, view="wide")
+        elif v == "overlay":
+            d = render(model, notation=notation, view="overlay", overlay_id=base["overlay_id"])
         else:
             base["message"] = f"知らない図の種類 {v}"
             return base

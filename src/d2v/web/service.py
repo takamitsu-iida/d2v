@@ -65,6 +65,7 @@ class D2VParams:
     focus: list[str] | None = None
     hops: int = 1
     zone: list[str] | None = None
+    overlay: list[str] | None = None   # オーバーレイの図だけを描く。ID のリスト (空なら全部)。None なら構成図に足して描く
 
     @property
     def stem(self) -> str:
@@ -86,7 +87,7 @@ class DiagramOutput:
 class D2VJobResult:
     """ジョブ全体の結果。"""
 
-    mode: str                       # "single" / "split" / "focus" / "zone"
+    mode: str                       # "single" / "split" / "focus" / "zone" / "overlay"
     outputs: list[DiagramOutput]
     output_dir: Path
     topology_text: str = ""
@@ -118,12 +119,12 @@ def run_d2v_job(
     params: D2VParams,
     progress: ProgressCallback | None = None,
 ) -> D2VJobResult:
-    """構成図を描く（single / split / focus / zone を自動判別）。
+    """構成図を描く（single / split / focus / zone / overlay を自動判別）。
 
     Raises:
         D2VJobError: パラメータ検証に失敗した場合。
     """
-    from d2v.diagram import build, render, views
+    from d2v.diagram import build, overlay_views, render, views
     from d2v.diagram.semantics import zones as zones_of
 
     if params.routing is not None and params.routing not in ROUTINGS:
@@ -132,6 +133,8 @@ def run_d2v_job(
         raise D2VJobError(
             "--focus と --zone は同時に指定できません。どちらか一方を指定してください。"
         )
+    if params.overlay is not None and (params.focus is not None or params.zone is not None or params.site):
+        raise D2VJobError("--overlay は --focus・--zone・--site と同時に指定できません (モデル全体から描きます)。")
     notation = resolve_notation(params.notation)
 
     # ── トポロジ解析 ─────────────────────────────────────────────
@@ -146,6 +149,8 @@ def run_d2v_job(
     raw = model.raw
     aggregate = not params.no_aggregate
     base = params.site or "all"
+
+    ovs = [(v["key"], f"オーバーレイ {v['name']}", {"view": "overlay", "overlay_id": v["overlay_id"]}) for v in overlay_views(raw)]
 
     # ── モード判別 → 図のリスト決定 (key, title, render の引数) ──
     plans: list[tuple[str, str, dict[str, Any]]]
@@ -176,6 +181,17 @@ def run_d2v_job(
                 f" 利用可能なゾーン: {', '.join(known) or '(なし)'}"
             )
         plans = [(f"{base}.zone.{z}", f"ゾーン {z}", {"view": "zone", "zone": z}) for z in params.zone]
+    elif params.overlay is not None:
+        mode = "overlay"
+        by_id = {kw["overlay_id"]: (key, title, kw) for key, title, kw in ovs}
+        ids = [i if i in by_id else f"overlay:{i}" for i in params.overlay] or list(by_id)      # sites/overlay は overlay-id だけでもよい
+        missing = [i.removeprefix("overlay:") for i in ids if i not in by_id]
+        if missing or not ids:
+            raise D2VJobError(
+                (f"オーバーレイ {', '.join(missing)} は描けません。" if missing else "モデルに描けるオーバーレイがありません。")
+                + f" 描けるオーバーレイ: {', '.join(i.removeprefix('overlay:') for i in by_id) or '(なし)'}"
+            )
+        plans = [by_id[i] for i in dict.fromkeys(ids)]
     else:
         vs = ([{"view": "site", "zone": None, "key": base}] if params.no_split
               else views(raw, notation=notation, site=params.site, aggregate=aggregate))
@@ -185,6 +201,8 @@ def run_d2v_job(
             "ゾーンの概要" if v["view"] == "zones" else (f"ゾーン {v['zone']}" if v["zone"] else "構成図"),
             {"view": v["view"], "zone": v["zone"]},
         ) for v in vs]
+        if not params.site:                # オーバーレイがあれば、1 つにつき 1 枚を足す (拠点の図には入れない)
+            plans += ovs
 
     emit(progress, ProgressEvent(
         stage="plan", message=f"モード: {mode}", total=len(plans), extra={"mode": mode},

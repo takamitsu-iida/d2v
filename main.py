@@ -70,6 +70,9 @@ def run_d2v() -> None:
   # spine-01 から 2 ホップ以内の機器だけを描く
   python main.py -i examples/sample_topology_large.yaml --focus spine-01 --hops 2
 
+  # オーバーレイ（IPsec・SD-WAN・L3VPN・EVPN）の図だけを描く
+  python main.py -i yang/examples/sample_ipsec_cisco.yaml --overlay
+
   # spine-01 と spine-02 の周り（和集合）を描く
   python main.py -i examples/sample_topology_large.yaml --focus spine-01 spine-02
 
@@ -157,6 +160,18 @@ def run_d2v() -> None:
         ),
     )
     ap.add_argument(
+        "--overlay",
+        type=str,
+        nargs="*",
+        default=None,
+        metavar="OVERLAY",
+        help=(
+            "オーバーレイ（IPsec・SD-WAN・L3VPN・EVPN）の図だけを描く。ID は sites/overlay の overlay-id、"
+            "vrf:<VRF の名前>、evpn。ID を省くと全部。このオプションを付けなくても、モデルにオーバーレイがあれば"
+            "構成図と一緒に 1 つにつき 1 枚描く"
+        ),
+    )
+    ap.add_argument(
         "--precheck",
         action="store_true",
         help=(
@@ -212,6 +227,7 @@ def run_d2v() -> None:
         focus=args.focus,
         hops=args.hops,
         zone=args.zone,
+        overlay=args.overlay,
     )
     try:
         result = service.run_d2v_job(params, progress=_cli_progress)
@@ -233,7 +249,7 @@ def _cli_progress(event: ProgressEvent) -> None:
         if event.extra.get("mode") == "split":
             console.print(
                 f"  [yellow]機器の数が規約の split.max-nodes を超えたため、"
-                f"ゾーンの概要とゾーンごとの図の {total} 枚に分けます。[/yellow]"
+                f"ゾーンの概要とゾーンごとの図に分けます。[/yellow]"
             )
     elif event.stage == "diagram_done":
         for w in event.extra.get("warnings") or []:

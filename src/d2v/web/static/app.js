@@ -168,6 +168,7 @@ function buildRequest(inputPayload) {
     hops: intVal("p-hops"),
     focus: null,
     zone: null,
+    overlay: null,
   };
   // モードに応じてフラグを組み立て（バックエンドは focus/zone/no_split から判別）
   if (mode === "single") {
@@ -176,6 +177,8 @@ function buildRequest(inputPayload) {
     req.focus = splitList(document.getElementById("p-focus").value);
   } else if (mode === "zone") {
     req.zone = splitList(document.getElementById("p-zone").value);
+  } else if (mode === "overlay") {
+    req.overlay = splitList(document.getElementById("p-overlay").value);
   }
   return req;
 }
@@ -686,6 +689,7 @@ const SHARE_KEYS = [
   ["p-hops", "hops", "int"],
   ["p-focus", "focus", "str"],
   ["p-zone", "zone", "str"],
+  ["p-overlay", "overlay", "str"],
 ];
 
 function initShare() {

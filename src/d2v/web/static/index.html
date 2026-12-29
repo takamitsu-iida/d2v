@@ -79,6 +79,7 @@
                   <option value="single">single（1 枚固定）</option>
                   <option value="focus">focus（注目ノード）</option>
                   <option value="zone">zone（ゾーン限定）</option>
+                  <option value="overlay">overlay（オーバーレイだけ）</option>
                 </select>
               </label>
 
@@ -98,6 +99,12 @@
               <div class="mode-opt" data-mode="zone" hidden>
                 <label>ゾーン（カンマ区切り）
                   <input type="text" id="p-zone" placeholder="dc-core, dc-fabric" />
+                </label>
+              </div>
+
+              <div class="mode-opt" data-mode="overlay" hidden>
+                <label>オーバーレイ（カンマ区切り。空なら全部）
+                  <input type="text" id="p-overlay" placeholder="ipsec-main, vrf:CUST-A, evpn" />
                 </label>
               </div>
 
