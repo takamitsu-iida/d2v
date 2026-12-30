@@ -717,3 +717,18 @@ def test_realign_brings_neighbours_to_a_pinned_device():
     assert p["srv-dist-01"]["x"] == s["nodes"]["srv-dist-01"]["x"]
     assert p["office-dist-01"]["x"] < p["srv-dist-01"]["x"] and d.metrics["overlaps"] == 0
     assert render(m, notation=n, routing="ortho", positions=d.positions).svg == d.svg
+
+
+def test_long_title_wraps_inside_the_figure():
+    """長い題は、区切りで折り返して図の幅に収める。図の中身と位置は動かさず、上へ広げる。"""
+    m = _m("sample_campus_cisco.yaml")
+    parts = ["HQ", "L3 (サブネット)", " · ".join(f"ブロック 10.{i}.0.0/16 (policy-{i} 版 1)" for i in range(8))]
+    short, long = render(m, notation=NOTATION, title="HQ"), render(m, notation=NOTATION, title=" / ".join(parts))
+    size = lambda svg: [int(x) for x in re.search(r'viewBox="(-?\d+) (-?\d+) (\d+) (\d+)"', svg).groups()]
+    lines = [(int(y), t) for y, t in re.findall(r'<text x="[^"]+" y="(-?\d+)" style="font-size:14px;font-weight:bold">([^<]*)</text>', long.svg)]
+    (x, y, w, h), (x0, y0, w0, h0) = size(long.svg), size(short.svg)
+    assert len(lines) > 1 and "".join(t.replace(" ", "") for _, t in lines) == " / ".join(parts).replace(" ", "")
+    assert (x, w, y0) == (x0, w0, 0) and y == -19 * (len(lines) - 1) and h == h0 - y
+    assert lines[0][0] == y + 22 and lines[-1][0] == 22
+    assert all(sum(8.4 if ord(c) < 0x2000 else 14 for c in t) <= w - 24 for _, t in lines)
+    assert long.positions == short.positions

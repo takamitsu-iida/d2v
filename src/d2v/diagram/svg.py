@@ -473,13 +473,35 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
              f".if,.lid,.ll{{fill:#444}}.lid{{fill:#888}}.l3{{font-size:{FONT - 1}px;font-weight:bold;fill:#333;stroke:none}}"
              f".frame{{fill:none;stroke:{neutral['text']}}}.badge{{fill:#fff;stroke:{neutral['text']};stroke-width:1.2}}"
              f".bt{{font-weight:bold}}.node{{cursor:pointer}}.ly{{font-weight:bold}}.lyn{{text-anchor:middle}}")
-    head = (f'<svg xmlns="http://www.w3.org/2000/svg" class="d2v-diagram" viewBox="{pl.origin_x:.0f} 0 {width:.0f} {height:.0f}" '
+    lines = _title_lines(title, width - 24)
+    up = TITLE_LINE * max(0, len(lines) - 1)        # 題が 2 行以上なら、図は動かさずに上へ広げる (位置の保存・ほかの図との並びが変わらない)
+    height += up
+    head = (f'<svg xmlns="http://www.w3.org/2000/svg" class="d2v-diagram" viewBox="{pl.origin_x:.0f} {-up} {width:.0f} {height:.0f}" '
             f'width="{width:.0f}" height="{height:.0f}" data-notation-version="{_e(notation.get("version", ""))}" '
             f'role="img" aria-label="{_e(title or "構成図")}"><style>{style}</style>'
-            f'<rect x="{pl.origin_x:.0f}" width="{width:.0f}" height="{height:.0f}" fill="#FFFFFF"/>')
-    if title:
-        head += f'<text x="{pl.origin_x + 12:.0f}" y="22" style="font-size:{FONT + 3}px;font-weight:bold">{_e(title)}</text>'
+            f'<rect x="{pl.origin_x:.0f}"' + (f' y="{-up}"' if up else "") + f' width="{width:.0f}" height="{height:.0f}" fill="#FFFFFF"/>')
+    for i, t in enumerate(lines):
+        head += f'<text x="{pl.origin_x + 12:.0f}" y="{22 - up + TITLE_LINE * i}" style="font-size:{FONT + 3}px;font-weight:bold">{_e(t)}</text>'
     return head + "".join(out) + f'<g transform="translate({pl.origin_x:.0f},{pl.height + 10:.1f})">{legend}</g></svg>'
+
+
+TITLE_LINE = 19
+
+
+def _title_lines(title: str, room: float) -> list[str]:
+    """題を図の幅で折り返す。区切り (" / "・" · ") の後ろだけで折る。1 つの区切りが幅より長ければ、そのまま 1 行にする。"""
+    out: list[str] = []
+    for tok in re.findall(r".+?(?: / | · |$)", title):
+        if out and _title_width((out[-1] + tok).rstrip()) <= room:
+            out[-1] += tok
+        else:
+            out.append(tok)
+    return [t.rstrip() for t in out]
+
+
+def _title_width(s: str) -> float:
+    """題 (14px の太字) の幅の見込み。"""
+    return sum(8.4 if ord(c) < 0x2000 else 14.0 for c in s)
 
 
 PILL_H, PILL_GAP = 14.0, 2.0
