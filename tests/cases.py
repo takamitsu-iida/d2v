@@ -38,7 +38,9 @@ def cases(notation: dict, routings: tuple[str | None, ...] = ("straight", "ortho
     for name, m in models().items():
         for site in [None, *site_ids(m)]:
             for v in views(m, notation=notation, site=site):
-                kw = {k: v[k] for k in ("view", "site", "zone", "floor") if v.get(k)}
+                kw = {k: v[k] for k in ("view", "zone", "floor") if v.get(k)}
+                if site:                                   # views() の戻り値に site は無いので、ここで渡す
+                    kw["site"] = site
                 for layer in [None, *layers_of(m)]:
                     for r in routings:
                         key = "/".join([name, v["key"], layer or "-", r or "notation"])
