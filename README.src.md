@@ -72,6 +72,7 @@ src/d2v/
 │   ├── semantics.py        ← 意味付け: 段・冗長の組・LAG・端末のまとめ
 │   ├── layout.py           ← 配置: 行に置き、交差を減らし、座標を決める
 │   ├── ortho.py            ← 直交の配線・線の ID の置き場所・線のパス
+│   ├── linelabels.py       ← 直線の配線の、線の ID の置き場所（重なるときだけずらす）
 │   ├── ports.py            ← インタフェース名の書き方（チップ）
 │   ├── svg.py              ← 描画: 配置と規約から SVG を書く
 │   ├── metrics.py          ← 物差し: 交差・重なり・線の長さ・動いた量
@@ -239,7 +240,7 @@ flowchart TD
 - **凡例**は、その図で使った表現だけを載せる。規約の版も書く。
 - 要素に `data-host`・`data-link`・`data-status` を付ける。使う側（configbrain の画面、エディタの拡張）が、クリックやツールチップを付けられる。
 
-直交のときは、線のパスに `ortho.path_d`、線の ID の位置に `ortho.LabelPlacer` を使います。直線のときは折れ線のままです。
+直交のときは、線のパスに `ortho.path_d`、線の ID の位置に `ortho.LabelPlacer` を使います。直線のときは折れ線のままです。直線の線の ID は、線の真ん中の右下に置きます。ID どうし（添えたレイヤーの値も含む）が重なるときだけ、`linelabels.place` が線に沿ってずらします。ほかの ID、機器・インタフェース名・LAG の印、線の順に避け、ずらした文字は縁を白く抜きます。重なりの無い図は変わりません。
 
 ### `metrics.py` — 物差し
 
@@ -415,7 +416,7 @@ TypeScript で書いた拡張です。YAML の編集中に、カーソルの位�
 | 段や冗長の組の決め方を変える | `diagram/semantics.py`（`_infer_tiers`・`_pairs`） |
 | 機器の並べ方・位置を変える | `diagram/layout.py`（`_layout`・`_align`） |
 | 直交の線の通し方を変える | `diagram/ortho.py`（`route`・`_lanes`・`_column`） |
-| 線の ID の置き場所を変える | `diagram/ortho.py`（`LabelPlacer.place`） |
+| 線の ID の置き場所を変える | 直交: `diagram/ortho.py`（`LabelPlacer.place`）、直線: `diagram/linelabels.py`（`place`） |
 | 線の見た目（丸み・またぎ）を変える | `diagram/ortho.py`（`path_d`・`CORNER`・`HOP`） |
 | 機器や凡例の描き方を変える | `diagram/svg.py` |
 | 新しい種類の図を足す | `diagram/` にモジュールを足し、`diagram/__init__.py` の `render` に `view` を足す |
@@ -446,6 +447,7 @@ uv run --extra llm --extra dev --extra web pytest -q
 | `test_v2d_*.py` | v2d の前処理・抽出・整合の補正・変換 |
 | `test_web_api.py` | Web の API。ジョブの作成と状態、成果物、不正な入力の拒否 |
 | `test_golden.py` | 見た目の変化。サンプルの図 516 枚の要約（`tests/golden/diagram.json`）と、README の図（`images/*.svg`）を、今のコードで描いた図と比べる |
+| `test_linelabels.py` | 直線の図の線の ID。サンプル全部の全体・拠点・レイヤーの図で、ID どうしが重ならないこと、重ならなければ動かさないこと |
 | `test_l2notes.py` | L2 の図の札（主・ルート）と番号にしたトランク。文字が重ならないこと、札の分だけ下の段が下がること、渡さなければ何も出ないこと。直交の線どうしが同じ所を通らないこと（たすき掛けと、サンプル全部） |
 | `test_laynotes.py` | レイヤーの図の収まらない文字。印と表、サンプル全部のレイヤーで値が図か表に必ず出ること、文字が重ならないこと、凡例の名前が隣の見本に掛からないこと |
 | `test_notation_source.py` | 表記の規約の正本と写しの差が決めたものだけか、正本でサンプルが全部描けるか（正本が手元に無ければ飛ばす） |

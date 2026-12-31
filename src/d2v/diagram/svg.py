@@ -16,6 +16,7 @@ from html import escape
 from typing import Any
 
 from d2v.diagram.ports import CHIP_CHAR, CHIP_H, chip_width, common_prefix, short_if
+from d2v.diagram import linelabels
 from d2v.diagram.l2notes import text_width
 from d2v.diagram.laynotes import layer_notes
 from d2v.diagram.layout import ICON_CY, NODE_H, NODE_W, Placement
@@ -292,13 +293,55 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
                     keep.append((tx - 2, y0 - 7, tx + len(short_if(name)) * CHIP_CHAR + 2, y0 + 7))
             items.append((i, text_width(" ".join(t for t in texts_of(i, lk, kind) if t), CHIP_CHAR), keep))
         spots = placer.place_all(items)
+
+    def if_at(i: int, end: int, p0: tuple[float, float], p1: tuple[float, float]) -> tuple[float, float]:   # インタフェース名
+        L = max(1.0, ((p1[0] - p0[0]) ** 2 + (p1[1] - p0[1]) ** 2) ** 0.5)
+        at = pl.label_at.get((i, end), 16)
+        return p0[0] + (p1[0] - p0[0]) * at / L + 3, p0[1] + (p1[1] - p0[1]) * at / L + 4
+
+    def stroke_of(lk: Any, spec: _D) -> float:
+        return float(spec.get("width-fixed") or _width(notation, lk.mbps))
+
+    lids: dict[int, linelabels.Spot] = {}      # 直線: 線の ID の位置。ふだんは線の真ん中の右下、重なるときだけずらす
+    if placer is None:
+        labels: dict[int, linelabels.LineLabel] = {}
+        fixed = [(x - 32, y - NODE_H / 2, x + 32, y + NODE_H / 2 + over[nid]) for nid, (x, y) in pl.pos.items()]
+        for nid, (x, y) in pl.pos.items():         # 機器の名前は絵より広いことがある
+            tw = max(text_width(t, CHIP_CHAR + 0.6) for t in names[nid])
+            fixed.append((x - tw / 2, y + 9, x + tw / 2, y + (34 if names[nid][1] else 21)))
+        for i, lk in enumerate(g.links):
+            if not pl.routes.get(i):
+                continue
+            kind = lk.kind if lk.kind in links_n else "physical"
+            pts = ends_of(i, lk)
+            mx, my = _mid(pts)
+            label, ltxt = texts_of(i, lk, kind)
+            spec = links_n[kind]
+            labels[i] = linelabels.LineLabel(
+                pts, (mx + 8, my + 12), text_width(label, CHIP_CHAR), text_width(ltxt, CHIP_CHAR + 0.6),
+                linelabels.VALUE_DY if kind == "lag" else -linelabels.VALUE_DY,
+                stroke_of(lk, spec) + (4 if str(spec.get("pattern", "")).startswith("double") else 0))
+            if kind == "lag":                      # LAG の印と ×N
+                fixed += [(mx - 13, my - 13, mx + 13, my + 13),
+                          linelabels.text_box(mx + 10, my - 6, text_width(f"×{lk.members}", CHIP_CHAR))]
+            for end, (p0, p1, name) in enumerate(((pts[0], pts[1], lk.a_if), (pts[-1], pts[-2], lk.b_if))):
+                if name:
+                    fixed.append(linelabels.text_box(*if_at(i, end, p0, p1), text_width(short_if(name), CHIP_CHAR)))
+        curves = []
+        for a, b, lab in layer.sessions if layer is not None else []:
+            if a in pl.pos and b in pl.pos:
+                p0, c, p1 = _session_arc(pl.pos[a], pl.pos[b])
+                curves.append([tuple((1 - t) ** 2 * u + 2 * t * (1 - t) * v + t * t * w for u, v, w in zip(p0, c, p1))
+                               for t in (k / 16 for k in range(17))])
+                fixed.append(linelabels.text_box(*_session_text_at(p0, c, p1), text_width(lab, CHIP_CHAR + 0.6)))
+        lids = linelabels.place(labels, fixed, (pl.origin_x, pl.origin_x + max(pl.width, 560)), curves)
     for i, lk in enumerate(g.links):
         if not pl.routes.get(i):
             continue
         kind = lk.kind if lk.kind in links_n else "physical"
         spec = links_n[kind]
         used["link"].add(kind)
-        w = float(spec.get("width-fixed") or _width(notation, lk.mbps))
+        w = stroke_of(lk, spec)
         if not spec.get("width-fixed"):
             used["width"].add(w)
         color = spec.get("color") or neutral["line"]
@@ -346,10 +389,13 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
             seg.append(f'<text class="lid" x="{lx:.1f}" y="{lcy + 4:.1f}" text-anchor="{anchor}"{turn} paint-order="stroke" '
                        f'stroke="#FFFFFF" stroke-width="4">{_e(label)}{extra}</text>')
         else:
-            seg.append(f'<text class="lid" x="{mx + 8:.1f}" y="{my + 12:.1f}">{_e(label)}</text>')
+            lx, lty, vx = lids[i]
+            # ずらした番号は、ほかの線の上に来ても読めるように縁を白く抜く
+            lhalo = ' paint-order="stroke" stroke="#FFFFFF" stroke-width="3"' if lids[i] != labels[i].home else ""
+            seg.append(f'<text class="lid" x="{lx:.1f}" y="{lty:.1f}"{lhalo}>{_e(label)}</text>')
         if placer is None and ltxt:
-            ly = my + 25 if kind == "lag" else my - 1      # 線の ID の上 (下は機器に近い側のインタフェース名と重なる)。LAG は上に ×N がある
-            seg.append(f'<text class="ly" x="{mx + 8:.1f}" y="{ly:.1f}" fill="{lcol}">{_e(ltxt)}</text>')
+            ly = lty + (linelabels.VALUE_DY if kind == "lag" else -linelabels.VALUE_DY)      # 線の ID の上 (下は機器に近い側のインタフェース名と重なる)。LAG は上に ×N がある
+            seg.append(f'<text class="ly" x="{vx:.1f}" y="{ly:.1f}" fill="{lcol}"{lhalo}>{_e(ltxt)}</text>')
         # 両端のインタフェース名
         halo = ' paint-order="stroke" stroke="#FFFFFF" stroke-width="3"' if pl.routing == "ortho" else ""   # 隣の線の上に重なっても読める
         for end, ((x0, y0), (x1, y1), name) in enumerate(((pts[0], pts[1], lk.a_if), (pts[-1], pts[-2], lk.b_if))):
@@ -357,10 +403,8 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
                 # 直交: 機器の上下の辺から出る線の名前は、辺に付くチップにまとめて後で描く (_port_chips)
                 chips.setdefault(((lk.a, lk.b)[end], "bottom" if y1 > y0 else "top"), []).append((x0, y0, name))
             elif name:
-                L = max(1.0, ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5)
-                at = pl.label_at.get((i, end), 16)
-                tx, ty = x0 + (x1 - x0) * at / L, y0 + (y1 - y0) * at / L
-                seg.append(f'<text class="if" x="{tx + 3:.1f}" y="{ty + 4:.1f}"{halo}>{_e(short_if(name))}</text>')
+                tx, ty = if_at(i, end, (x0, y0), (x1, y1))
+                seg.append(f'<text class="if" x="{tx:.1f}" y="{ty:.1f}"{halo}>{_e(short_if(name))}</text>')
         seg.append("</g>")
         out.append("".join(seg))
 
@@ -369,18 +413,12 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
         for a, b, lab in layer.sessions:
             if a not in pl.pos or b not in pl.pos:
                 continue
-            (x1, y1), (x2, y2) = pl.pos[a], pl.pos[b]
-            y1, y2 = y1 + ICON_CY, y2 + ICON_CY
-            mx, my = (x1 + x2) / 2, (y1 + y2) / 2
-            L = max(1.0, ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5)
-            bend = min(80.0, 30 + L / 6)
-            cx, cy = mx - (y2 - y1) / L * bend, my + (x2 - x1) / L * bend
-            if cy > my:                       # 弧は上へ膨らませる (線の真ん中の ID・値と重ならないように)
-                cx, cy = 2 * mx - cx, 2 * my - cy
+            (x1, y1), (cx, cy), (x2, y2) = arc = _session_arc(pl.pos[a], pl.pos[b])
+            tx, ty = _session_text_at(*arc)
             out.append(f'<g class="session"><title>{_e(f"{lab}: {a} — {b}")}</title>'
                        f'<path d="M{x1:.1f},{y1:.1f} Q{cx:.1f},{cy:.1f} {x2:.1f},{y2:.1f}" fill="none" stroke="{lcol}" '
                        f'stroke-width="1.6" stroke-dasharray="5 4"/>'
-                       f'<text class="ly" x="{(mx + cx) / 2:.1f}" y="{(my + cy) / 2:.1f}" fill="{lcol}">{_e(lab)}</text></g>')
+                       f'<text class="ly" x="{tx:.1f}" y="{ty:.1f}" fill="{lcol}">{_e(lab)}</text></g>')
         if layer.sessions:
             used["status"].add("__session")
 
@@ -605,6 +643,23 @@ def _fold(text: str, room: float) -> list[str]:
             out.append("")
         out[-1] += tok
     return out
+
+
+def _session_arc(a: tuple[float, float], b: tuple[float, float]
+                 ) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float]]:
+    """機器 a, b の間のセッションの弧 (始点, 2 次ベジェの制御点, 終点)。"""
+    (x1, y1), (x2, y2) = (a[0], a[1] + ICON_CY), (b[0], b[1] + ICON_CY)
+    mx, my = (x1 + x2) / 2, (y1 + y2) / 2
+    L = max(1.0, ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5)
+    bend = min(80.0, 30 + L / 6)
+    cx, cy = mx - (y2 - y1) / L * bend, my + (x2 - x1) / L * bend
+    if cy > my:                       # 弧は上へ膨らませる (線の真ん中の ID・値と重ならないように)
+        cx, cy = 2 * mx - cx, 2 * my - cy
+    return (x1, y1), (cx, cy), (x2, y2)
+
+
+def _session_text_at(p0: tuple[float, float], c: tuple[float, float], p1: tuple[float, float]) -> tuple[float, float]:
+    return ((p0[0] + p1[0]) / 2 + c[0]) / 2, ((p0[1] + p1[1]) / 2 + c[1]) / 2
 
 
 def _mid(pts: list[tuple[float, float]]) -> tuple[float, float]:
