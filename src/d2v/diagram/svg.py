@@ -318,7 +318,7 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
             label, ltxt = texts_of(i, lk, kind)
             spec = links_n[kind]
             labels[i] = linelabels.LineLabel(
-                pts, (mx + 8, my + 12), text_width(label, CHIP_CHAR), text_width(ltxt, CHIP_CHAR + 0.6),
+                pts, (mx + 8, my + 12), text_width(label, CHIP_CHAR), linelabels.value_width(ltxt),
                 linelabels.VALUE_DY if kind == "lag" else -linelabels.VALUE_DY,
                 stroke_of(lk, spec) + (4 if str(spec.get("pattern", "")).startswith("double") else 0))
             if kind == "lag":                      # LAG の印と ×N
@@ -389,13 +389,16 @@ def render_svg(g: SiteGraph, pl: Placement, notation: _D, *, overlay: dict[str, 
             seg.append(f'<text class="lid" x="{lx:.1f}" y="{lcy + 4:.1f}" text-anchor="{anchor}"{turn} paint-order="stroke" '
                        f'stroke="#FFFFFF" stroke-width="4">{_e(label)}{extra}</text>')
         else:
-            lx, lty, vx = lids[i]
+            lx, lty, vx, left = lids[i]
+            end_at = ' text-anchor="end"' if left else ""
+            if left:
+                lx, vx = lx + labels[i].width, vx + labels[i].value_width
             # ずらした番号は、ほかの線の上に来ても読めるように縁を白く抜く
             lhalo = ' paint-order="stroke" stroke="#FFFFFF" stroke-width="3"' if lids[i] != labels[i].home else ""
-            seg.append(f'<text class="lid" x="{lx:.1f}" y="{lty:.1f}"{lhalo}>{_e(label)}</text>')
+            seg.append(f'<text class="lid" x="{lx:.1f}" y="{lty:.1f}"{end_at}{lhalo}>{_e(label)}</text>')
         if placer is None and ltxt:
             ly = lty + (linelabels.VALUE_DY if kind == "lag" else -linelabels.VALUE_DY)      # 線の ID の上 (下は機器に近い側のインタフェース名と重なる)。LAG は上に ×N がある
-            seg.append(f'<text class="ly" x="{vx:.1f}" y="{ly:.1f}" fill="{lcol}"{lhalo}>{_e(ltxt)}</text>')
+            seg.append(f'<text class="ly" x="{vx:.1f}" y="{ly:.1f}" fill="{lcol}"{end_at}{lhalo}>{_e(ltxt)}</text>')
         # 両端のインタフェース名
         halo = ' paint-order="stroke" stroke="#FFFFFF" stroke-width="3"' if pl.routing == "ortho" else ""   # 隣の線の上に重なっても読める
         for end, ((x0, y0), (x1, y1), name) in enumerate(((pts[0], pts[1], lk.a_if), (pts[-1], pts[-2], lk.b_if))):
